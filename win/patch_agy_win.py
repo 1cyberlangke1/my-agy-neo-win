@@ -39,6 +39,7 @@ import x64codec
 
 REPO = _HERE
 SITES_PATH = REPO / "sites_win.json"
+SHAPES_PATH = REPO / "site_shapes_win.json"
 DEFAULT_BINARY = pathlib.Path(r"C:\Users\35317\AppData\Local\agy\bin\agy.exe")
 BACKUP_SUFFIX = ".win.orig"
 # PE 首选 ImageBase; ASLR 会改变运行时基址, 但镜像内 RIP 相对偏移不变, 故编码时用首选基址即可。
@@ -102,6 +103,68 @@ MARK_KEYS = (
 CIRCLE_HEX = {"●": "e2978f", "○": "e2978b"}
 GLYPH_HEX = {"⋆": "e28b86", "⊹": "e28ba9", "✦": "e272a6"}
 _REX_W = tuple(range(0x48, 0x50))  # REX.W=1 前缀(lea r64,[rip+disp32])
+
+
+def stock_shape_x64(code: bytes) -> str:
+    """x86-64 代码的"骨架"指纹: 抹掉换版本会动的操作数后取 blake2b-8。
+
+    input=一段 stock 代码字节(长度=对应站点补丁长度); output=16 位 hex 指纹;
+    预期=与上游 stock_shape() 同义: 保留指令与寄存器, 抹掉分支目标、RIP 目标、栈槽位移、
+    add/sub 的立即数(帧尺寸会变)。这样 agy 升级后"指令还在、位移变了"仍能识别, 而
+    "指令本身换了"会被 --probe/--apply 抓出来, 不会盲打。
+    """
+    from capstone import CS_ARCH_X86, CS_MODE_64, Cs
+    from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG, X86_REG_RIP
+
+    md = Cs(CS_ARCH_X86, CS_MODE_64)
+    md.detail = True
+    lines = []
+    for ins in md.disasm(code, 0):
+        ops = []
+        for op in ins.operands:
+            if op.type == X86_OP_REG:
+                ops.append(ins.reg_name(op.reg))
+            elif op.type == X86_OP_MEM:
+                if op.mem.base == X86_REG_RIP:
+                    ops.append("rip")                       # RIP 相对目标: 位置会变
+                else:
+                    base = ins.reg_name(op.mem.base) if op.mem.base else ""
+                    index = ins.reg_name(op.mem.index) if op.mem.index else ""
+                    ops.append(f"[{base}+{index}*{op.mem.scale}]")   # 栈槽位移: 位置会变
+            elif op.type == X86_OP_IMM:
+                if ins.mnemonic in ("jmp", "call") or ins.mnemonic.startswith("j"):
+                    ops.append("*")                          # 分支目标
+                elif ins.mnemonic in ("add", "sub", "adc", "sbb") and ops:
+                    ops.append("*")                          # 帧尺寸相关立即数
+                else:
+                    ops.append(hex(op.imm))
+        lines.append(f"{ins.mnemonic} {' , '.join(ops)}")
+    return hashlib.blake2b("\n".join(lines).encode(), digest_size=8).hexdigest()
+
+
+def site_shapes(data: bytes, resolved: list[tuple[dict, int, bytes]]) -> dict[str, str]:
+    """当前二进制里每个"还没打补丁"的站点的 stock 形状指纹。
+
+    input=PE 字节 + resolve_sites 结果; output={站点 id: 指纹};
+    预期=已补丁站点(字节==补丁)跳过, 只对 stock 字节取指纹。
+    """
+    out: dict[str, str] = {}
+    for cfg, off, patch in resolved:
+        cur = bytes(data[off : off + len(patch)])
+        if cur == patch:
+            continue
+        out[cfg["id"]] = stock_shape_x64(cur)
+    return out
+
+
+def unreviewed_shapes(data: bytes, resolved: list[tuple[dict, int, bytes]]) -> list[str]:
+    """stock 形状未被 win/site_shapes_win.json 复核过的站点 id。
+
+    input=PE 字节 + resolve_sites 结果; output=站点 id 列表(空=全部已复核);
+    预期=对应上游 unreviewed_shapes(); 首次支持新版本时人工看过字节再 --accept-shapes 记录。
+    """
+    known = json.loads(SHAPES_PATH.read_text(encoding="utf-8")) if SHAPES_PATH.exists() else {}
+    return [sid for sid, shape in site_shapes(data, resolved).items() if shape not in known.get(sid, ())]
 
 
 def _scan_rip_leas(data: bytes, lo: int, hi: int, target_rvas: set[int]) -> list[tuple[int, int, int, int]]:
@@ -1817,6 +1880,243 @@ def _resolve_site7b(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     ]
 
 
+# #49j/#49k: 指令序列的形状(语义)留在代码里; 定位全部走"符号 + 调用点"搜索,
+# 版本相关的只有 .rdata 里现成的空行分隔符(sep_search), 与上游 1892 行 `_calls_to` 同一手法。
+_S49K_SEQ = bytes.fromhex(
+    "4885db"              # test rbx,rbx             (decoration 长度)
+    "400f95c6"            # setne sil
+    "400fb6f6"            # movzx esi,sil
+    "ffc6"                # inc esi                  -> sep 长度 = 1 / 2
+)
+_S49K_MOV_LINE = bytes.fromhex("4889d9")                   # mov rcx,rbx (a0 长度)
+_S49K_LEA_OFF = len(_S49K_SEQ)                             # lea rdi,[rip+sep] 在序列中的位置
+
+
+def _calls_to(data: bytes, lo: int, hi: int, target_fo: int) -> list[int]:
+    """[lo,hi) 内 `call rel32` 目标命中 target_fo 的文件偏移(从函数入口线性解码)。
+
+    input=PE 字节/范围/被调函数文件偏移; output=指令偏移列表;
+    预期=对应上游 _calls_to(); 从入口解码避免把指令中间字节当成 call。
+    """
+    from capstone import CS_ARCH_X86, CS_MODE_64, Cs
+    from capstone.x86 import X86_OP_IMM
+
+    secs = pe_backend.parse_pe_sections(data)
+    base = _IMAGE_BASE + pe_backend.file_off_to_rva(secs, lo)
+    md = Cs(CS_ARCH_X86, CS_MODE_64)
+    md.detail = True
+    out = []
+    for ins in md.disasm(data[lo:hi], base):
+        if ins.mnemonic != "call" or not ins.operands or ins.operands[0].type != X86_OP_IMM:
+            continue
+        tfo = pe_backend.rva_to_file_off(secs, ins.operands[0].imm - _IMAGE_BASE)
+        if tfo == target_fo:
+            out.append(lo + (ins.address - base))
+    return out
+
+
+def _disasm_at(data: bytes, lo: int, hi: int):
+    """从 lo 线性解码到 hi: output=[(文件偏移, capstone 指令)]。"""
+    from capstone import CS_ARCH_X86, CS_MODE_64, Cs
+
+    secs = pe_backend.parse_pe_sections(data)
+    base = _IMAGE_BASE + pe_backend.file_off_to_rva(secs, lo)
+    md = Cs(CS_ARCH_X86, CS_MODE_64)
+    md.detail = True
+    return [(lo + (ins.address - base), ins) for ins in md.disasm(data[lo:hi], base)]
+
+
+def _resolve_site49k(data: bytes, funcs: dict[str, tuple[int, int]],
+                     cfg: dict) -> list[tuple[dict, int, bytes]]:
+    """#49j/#49k: 对话与待办行之间留一行空白, 布局把它算进预留行数。
+
+    input=PE 字节 + 符号表 + 站点 params; output=[(pendingLineView 尾部, fo, N), (populateLayout, fo, 14B)];
+    预期=stock 与已补丁二进制都能定位(幂等), 结构不符时报错(不盲打)。
+
+    等价依据(上游 ARM64):
+      #49k pendingLineView 的尾部 `bl pendingDecoration; cbnz x1, join; ldr x1,[sp,len]; ...`
+        改成 `ldr x2,[sp,len]; cbnz x2, join` —— 只有"待办行非空"才去拼
+        `decoration + sep + line`, sep 在两侧都有内容时是 "\\n\\n"(装饰占一行, 空白行在它下面),
+        否则是 "\\n"。x64 里 join 体从 `mov r8,[rsp+..]` 起(call concatstring3 前三条),
+        所以本补丁覆盖 `pendingDecoration` 调用之后到 join 体之间: 用 rbx(decoration 长度)
+        算出 sep 长度 1/2, lea 指向 .rdata 里现成的连续两个 LF —— 长度取 1 就是单个 "\\n";
+        行长度为 0 时跳回 join 之后那个 `je` 的原出口。call concatstring3 位置不动,
+        返回 PC 与 stock 一致, GC 栈映射不变。
+      #49j populateLayout 的预留行数 `add rcx,rdx`(隐藏计数 + 装饰行 + 步骤行) 改成
+        `lea rcx,[rdx+rcx*2]`, 把"(m.hidden == 0)"那一行算两次: 空白行 + 待办行。
+
+    定位(不写函数内绝对偏移):
+      deco_call = pendingDecoration 的唯一调用点; 其后 `test rbx,rbx; jne rel8` 的落点 = join;
+      join_body = join 里 `lea rdi,"\\n"; mov esi,1` 之后的第一条(读行指针);
+      out       = concatstring3 调用之后 `test dl,dl` 的那个 `je`。
+    """
+    p = cfg["params"]
+    for nm in ("pendingLineView", "pendingDecoration", "concatstring3", "populateLayout"):
+        if nm not in funcs:
+            raise PatchError(f"[{cfg['id']}] 缺少符号 {nm}")
+
+    secs = pe_backend.parse_pe_sections(data)
+    pv0, pv1 = funcs["pendingLineView"]
+
+    decos = _calls_to(data, pv0, pv1, funcs["pendingDecoration"][0])
+    if len(decos) != 1:
+        raise PatchError(f"[{cfg['id']}] pendingLineView 里 pendingDecoration 调用 {len(decos)} 处(期望1)")
+    deco_call = decos[0]
+    region_fo = deco_call + 5
+    pos_cmp = _S49K_LEA_OFF + 7 + len(_S49K_MOV_LINE)
+    pos_je = pos_cmp + 9
+    pos_jmp = pos_je + 2
+    if bytes(data[region_fo : region_fo + len(_S49K_SEQ)]) == _S49K_SEQ:
+        # 已补丁: 从自己写入的序列反推 join 体/出口/行长度槽(幂等, 不依赖 stock 字节)。
+        line_slot = struct.unpack_from("<I", data, region_fo + pos_cmp + 4)[0]
+        out_fo = region_fo + pos_je + 2 + struct.unpack_from("<b", data, region_fo + pos_je + 1)[0]
+        body_fo = region_fo + pos_jmp + 5 + struct.unpack_from("<i", data, region_fo + pos_jmp + 1)[0]
+        region_len = body_fo - region_fo
+        cat_call = _calls_to(data, body_fo, pv1, funcs["concatstring3"][0])
+        if not cat_call:
+            raise PatchError(f"[{cfg['id']}] 已补丁形态下 join 之后找不到 concatstring3 调用")
+        cat_call = cat_call[0]
+    else:
+        tail = _disasm_at(data, region_fo, min(pv1, region_fo + 0x20))
+        if len(tail) < 2 or tail[0][1].mnemonic != "test" or tail[1][1].mnemonic != "jne":
+            raise PatchError(f"[{cfg['id']}] pendingDecoration 之后不再是 `test; jne join`")
+        join_fo = pe_backend.rva_to_file_off(secs, tail[1][1].operands[0].imm - _IMAGE_BASE)
+
+        cats = _calls_to(data, join_fo, pv1, funcs["concatstring3"][0])
+        if not cats:
+            raise PatchError(f"[{cfg['id']}] join 之后找不到 concatstring3 调用")
+        cat_call = cats[0]
+
+        sep_fo = None
+        body_fo = None
+        line_slot = None
+        for idx, (fo, ins) in enumerate(_disasm_at(data, join_fo, cat_call)):
+            if sep_fo is None and ins.mnemonic == "lea" and ins.op_str.startswith("rdi"):
+                rip_rva = pe_backend.file_off_to_rva(secs, fo) + ins.size + ins.operands[1].mem.disp
+                sep_fo = pe_backend.rva_to_file_off(secs, rip_rva)
+            if sep_fo is not None and body_fo is None and ins.mnemonic == "mov" and ins.op_str.startswith("r8"):
+                body_fo = fo
+                nxt = _disasm_at(data, fo + ins.size, fo + ins.size + 0x10)[0][1]
+                if nxt.mnemonic == "mov" and nxt.op_str.startswith("r9"):
+                    line_slot = nxt.operands[1].mem.disp
+        if sep_fo is None or body_fo is None or line_slot is None:
+            raise PatchError(f"[{cfg['id']}] join 体形状不符(找不到 sep / 行指针 / 行长度)")
+        if data[sep_fo : sep_fo + 1] != b"\n":
+            raise PatchError(f"[{cfg['id']}] join 的分隔符不再是单个 LF@{hex(sep_fo)}")
+
+        out_fo = None
+        for fo, ins in _disasm_at(data, cat_call + 5, min(pv1, cat_call + 5 + 0x20)):
+            if ins.mnemonic.startswith("j"):
+                out_fo = fo
+                break
+        if out_fo is None:
+            raise PatchError(f"[{cfg['id']}] concatstring3 之后找不到 join 的汇合分支")
+
+        # 覆盖 deco_call+5 .. join 体 之间的整段: 7 条"没有装饰时怎么走"的旧逻辑,
+        # 外加 join 自己的三条参数装载(mov rcx,rbx / lea rdi,sep / mov esi,1) —— 它们被本补丁重写。
+        region_len = body_fo - region_fo
+        old = [i.mnemonic for _, i in _disasm_at(data, region_fo, body_fo)]
+        if old != ["test", "jne", "movzx", "test", "mov", "mov", "jmp", "mov", "lea", "mov"]:
+            raise PatchError(f"[{cfg['id']}] 待覆盖区段形状不符: {old}")
+
+    sep = bytes.fromhex(p["sep_search"])
+    rd = next((s for s in secs if s.name == ".rdata"), None)
+    if rd is None:
+        raise PatchError(f"[{cfg['id']}] 找不到 .rdata 段")
+    nn_fo = data.find(sep, rd.raw_ptr, rd.raw_ptr + rd.raw_size)
+    if nn_fo < 0:
+        raise PatchError(f"[{cfg['id']}] .rdata 里找不到分隔符 {p['sep_search']}")
+    sep_rva = pe_backend.file_off_to_rva(secs, nn_fo)
+    site_rva = pe_backend.file_off_to_rva(secs, region_fo)
+    # lea rdi,[rip+sep]: 指令在 region_fo+_S49K_LEA_OFF, 长 7。
+    disp = sep_rva - (site_rva + _S49K_LEA_OFF + 7)
+
+    pos_cmp = _S49K_LEA_OFF + 7 + len(_S49K_MOV_LINE)
+    pos_je = pos_cmp + 9
+    pos_jmp = pos_je + 2
+    je_rel = (out_fo - region_fo) - (pos_je + 2)
+    jmp_rel = (body_fo - region_fo) - (pos_jmp + 5)
+    if not -128 <= je_rel < 128:
+        raise PatchError(f"[{cfg['id']}] je 相对位移越界: {je_rel}")
+    pad = region_len - (pos_jmp + 5)
+    if pad < 0:
+        raise PatchError(f"[{cfg['id']}] 区段空间不够: 少 {-pad} 字节")
+
+    tail_patch = (
+        _S49K_SEQ
+        + b"\x48\x8d\x3d" + struct.pack("<i", disp)
+        + _S49K_MOV_LINE
+        + b"\x48\x83\xbc\x24" + struct.pack("<I", line_slot) + b"\x00"
+        + b"\x74" + struct.pack("<b", je_rel)
+        + b"\xe9" + struct.pack("<i", jmp_rel)
+        + b"\x90" * pad
+    )
+    cur = bytes(data[region_fo : region_fo + region_len])
+    if len(tail_patch) != len(cur):
+        raise PatchError(f"[{cfg['id']}] 尾部补丁长度 {len(tail_patch)} != {len(cur)}")
+
+    # #49j: populateLayout 里"隐藏计数 + 装饰行 + 步骤行"的三项相加。
+    pl0, pl1 = funcs["populateLayout"]
+    pl_deco = _calls_to(data, pl0, pl1, funcs["pendingDecoration"][0])
+    if len(pl_deco) != 1:
+        raise PatchError(f"[{cfg['id']}] populateLayout 里 pendingDecoration 调用 {len(pl_deco)} 处(期望1)")
+    body = _disasm_at(data, pl_deco[0], pl1)
+    flag_at = None
+    for idx in range(len(body) - 2):
+        a, b, c = body[idx][1], body[idx + 1][1], body[idx + 2][1]
+        if (a.mnemonic == "test" and a.op_str == "rcx, rcx"
+                and b.mnemonic == "sete" and b.op_str == "cl"
+                and c.mnemonic == "movzx" and c.op_str == "ecx, cl"):
+            flag_at = idx
+            break
+    if flag_at is None:
+        raise PatchError(f"[{cfg['id']}] populateLayout 里找不到 (m.hidden == 0) 的置位")
+
+    add_fo = None
+    for idx in range(flag_at, len(body) - 1):
+        ins = body[idx][1]
+        want = (ins.mnemonic == "add" and ins.op_str == "rcx, rdx") or (
+            ins.mnemonic == "lea" and ins.op_str.startswith("rcx") and "rcx*2" in ins.op_str
+        )
+        nxt = body[idx + 1][1]
+        if want and nxt.mnemonic == "mov" and nxt.op_str.startswith("qword ptr [rsp") \
+                and nxt.op_str.endswith("rcx"):
+            add_fo = body[idx][0]
+            break
+    if add_fo is None:
+        raise PatchError(f"[{cfg['id']}] populateLayout 里找不到待办行预留的相加")
+
+    seq = _disasm_at(data, add_fo, min(pl1, add_fo + 0x20))
+    mov_len = seq[1][1].size
+    if seq[0][1].mnemonic == "lea":
+        # 已补丁: lea(4) + mov + 2×NOP, 与原区段等长(幂等)。
+        reserve_len = seq[0][1].size + mov_len + 2
+        if bytes(data[add_fo + seq[0][1].size + mov_len : add_fo + reserve_len]) != b"\x90\x90":
+            raise PatchError(f"[{cfg['id']}] 已补丁区段末尾不是 NOP@{hex(add_fo)}")
+        reserve_patch = bytes(data[add_fo : add_fo + reserve_len])
+    else:
+        grow = 4 - seq[0][1].size                     # lea 比 add 长 1 字节
+        pad_insn = seq[2][1] if len(seq) > 2 else None
+        if pad_insn is None or pad_insn.mnemonic != "nop" or pad_insn.size < grow:
+            raise PatchError(f"[{cfg['id']}] 预留行补丁变长 {grow}B, 但后面不是足够长的 nop")
+        reserve_len = seq[0][1].size + mov_len + pad_insn.size
+        reserve_patch = (
+            b"\x48\x8d\x0c\x4a"                       # lea rcx,[rdx+rcx*2]
+            + bytes(data[add_fo + seq[0][1].size : add_fo + seq[0][1].size + mov_len])
+            + b"\x90" * (pad_insn.size - grow)
+        )
+    if len(reserve_patch) != reserve_len:
+        raise PatchError(f"[{cfg['id']}] 预留行补丁长度 {len(reserve_patch)} != {reserve_len}")
+
+    return [
+        ({"id": cfg["id"], "domain": cfg.get("domain", ""), "note": cfg.get("note", "")},
+         region_fo, tail_patch),
+        ({"id": p["reserve_id"], "domain": cfg.get("domain", ""),
+          "note": p.get("reserve_note", "")},
+         add_fo, reserve_patch),
+    ]
+
+
 _S22_CHEVRON = b"\x1b[2m> \x1b[22m"   # 11B: 上游 Site #22 的暗淡 "> " 前缀
 _S22_MARKER = b"\xe2\x81\xab"        # stock 首行前缀(不可见标记 U+206B, 3B)
 
@@ -1915,9 +2215,8 @@ def _resolve_site24(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
         pos = k + 1
     magic_at = data.find(_S24_MAGIC)
 
-    if len(hits) == 0:
-        if magic_at < 0:
-            raise PatchError("#24 锚点与 cave 标记同时缺失, 无法定位")
+    if magic_at >= 0:
+        # 已补丁: cave 标记是权威来源 —— 从它的回跳目标反推站点(锚点已被 jmp 覆盖, 同形 lea 还有 4 处)
         cave_fo = magic_at - _S24_CODE
         if bytes(data[cave_fo : cave_fo + 4]) != bytes.fromhex("48c70424"):
             raise PatchError(f"#24 cave 头字节异常@{hex(cave_fo)}")
@@ -1928,8 +2227,10 @@ def _resolve_site24(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
             raise PatchError("#24 cave 回跳目标不可解析")
         site_fo = resume_fo - 8
     else:
+        if not hits:
+            raise PatchError("#24 锚点与 cave 标记同时缺失, 无法定位")
         site_fo = hits[0]                                # 第一处 = rule 风格(其余 4 处是同形 lea)
-        cave_fo = (magic_at - _S24_CODE) if magic_at >= 0 else 0xD5EF980
+        cave_fo = 0xD5EF980
 
     cur = bytes(data[cave_fo : cave_fo + _S24_CODE])
     if cur not in (b"\xcc" * _S24_CODE, cur) or not (cur == b"\xcc" * _S24_CODE or cur[:4] == bytes.fromhex("48c70424")):
@@ -1959,7 +2260,7 @@ def _resolve_site24(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     ]
 
 
-def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
+def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, int, bytes]]:
     """定位并验证所有站点。input=PE 字节; output=[(站点配置, 文件偏移, 补丁字节)]; 预期=失败快速报错。"""
     funcs = pe_backend.locate_target_functions_pe(data)
     # #21 需要 lipgloss 内部方法(非上游 TARGET_SYMBOLS), 单独按短名补齐。
@@ -2067,6 +2368,8 @@ def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
             resolved.extend(_resolve_site22(data, funcs))
         elif strategy == "site24_fullwidth":
             resolved.extend(_resolve_site24(data, funcs))
+        elif strategy == "site49k_blank_row":
+            resolved.extend(_resolve_site49k(data, funcs, cfg))
         elif strategy == "write_abs":
             # 绝对文件偏移写入(用于 .text cave leaf/跳转注入, 无稳定锚点):
             # offset=绝对fo, original=应用前字节(默认全零填充=full CC), patched=目标字节。
@@ -2083,6 +2386,13 @@ def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
             resolved.append((cfg, off, patch))
         else:
             raise PatchError(f"[{sid}] 未知策略: {strategy}")
+    if check_shapes:
+        unknown = unreviewed_shapes(data, resolved)
+        if unknown:
+            raise PatchError(
+                f"这些站点的 stock 形状还没复核(win/{SHAPES_PATH.name} 里没有): {', '.join(unknown)}; "
+                f"看过字节后跑 --accept-shapes 记录"
+            )
     return resolved
 
 
@@ -2122,6 +2432,31 @@ def cmd_probe(path: pathlib.Path) -> int:
     return 0
 
 
+def cmd_accept_shapes(path: pathlib.Path) -> int:
+    """把当前(干净)二进制的 stock 形状指纹记录进 site_shapes_win.json。
+
+    input=exe 路径; output=写入 win/site_shapes_win.json(已有指纹保留, 新的追加);
+    预期=对应上游 --accept-shapes: 人工看过字节后才记录, 之后 --probe/--apply 用它对漂移。
+    """
+    backup = path.with_name(path.name + BACKUP_SUFFIX)
+    source = backup if backup.exists() else path
+    data = source.read_bytes()
+    resolved = resolve_sites(data, check_shapes=False)
+    shapes = site_shapes(data, resolved)
+    known = json.loads(SHAPES_PATH.read_text(encoding="utf-8")) if SHAPES_PATH.exists() else {}
+    added = 0
+    for sid, shape in shapes.items():
+        known.setdefault(sid, [])
+        if shape not in known[sid]:
+            known[sid].append(shape)
+            added += 1
+    SHAPES_PATH.write_text(
+        json.dumps(known, indent=1, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    print(f"已记录 {added} 个新形状(共 {len(shapes)} 个站点) -> {SHAPES_PATH}")
+    return 0
+
+
 def cmd_apply(path: pathlib.Path) -> int:
     data = bytearray(read_binary(path))
     bak = path.with_name(path.name + BACKUP_SUFFIX)
@@ -2157,6 +2492,8 @@ def main() -> int:
     g.add_argument("--probe", action="store_true", help="只验证站点定位/锚点")
     g.add_argument("--apply", action="store_true", help="应用补丁(先备份)")
     g.add_argument("--revert", action="store_true", help="从 .win.orig 备份还原")
+    g.add_argument("--accept-shapes", action="store_true",
+                   help="记录干净二进制的 stock 形状指纹(win/site_shapes_win.json)")
     args = ap.parse_args()
     path = pathlib.Path(args.binary)
     try:
@@ -2168,6 +2505,8 @@ def main() -> int:
             return cmd_apply(path)
         if args.revert:
             return cmd_revert(path)
+        if args.accept_shapes:
+            return cmd_accept_shapes(path)
     except PatchError as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 2

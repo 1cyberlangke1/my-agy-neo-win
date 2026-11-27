@@ -440,6 +440,17 @@
       "note": "Site #49i: pendingLineView 给帧再补一个 \" \", 而帧本身已带一个空格 => 两个空格。x64 里该处是 concatstring2(buf=nil, a0=帧, a1=(\" \",1)): lea rdi,\" \" + mov esi,1。把第二串长度改 0(xor esi,esi)后 concat 原样返回帧, 与上游 mov x4,xzr 等价; 只动 a1 长度寄存器, 不碰指针与栈映射。"
     },
     {
+      "id": "site49k_pending_blank_row",
+      "strategy": "site49k_blank_row",
+      "domain": "pending-line",
+      "params": {
+        "sep_search": "0a0a",
+        "reserve_id": "site49j_pending_row_twice",
+        "reserve_note": "Site #49j: populateLayout 把待办行预留算两次((m.hidden==0) 那一项 lsl#1) => 空白行 + 待办行, 块高度恒定"
+      },
+      "note": "Site #49j+#49k: 对话与待办行之间固定一行空白(装饰行下面)。#49k 从 pendingDecoration 调用点与 concatstring3 调用点反推区段, 不写函数内绝对偏移; 非空待办行才拼 deko+sep+line, sep 双侧都有内容时 \"\\n\\n\" 否则 \"\\n\""
+    },
+    {
       "id": "site34_cave",
       "strategy": "site34_cave",
       "domain": "palette-typography",
