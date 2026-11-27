@@ -324,6 +324,38 @@
       "verify_after_off": 2,
       "domain": "color-scheme",
       "note": "Site #42: exit/suspend 时无条件写 mode 字符串. cmp byte [rdx+0x61](ReportFocus) 后 je +0x29 改 NOP NOP; 无栈操作安全; 对齐上游 tbz guard->NOP"
+    },
+    {
+      "id": "color_scheme_dec2031_enable_44",
+      "strategy": "replace_at",
+      "anchor": "1b5b3f32303034681b5b3f",
+      "delta_off": "0x8",
+      "original": "1b5b3f3130303468",
+      "patched": "1b5b3f3230333168",
+      "domain": "color-scheme",
+      "note": "Site #44: focus-reporting 写字符串 ESC[?1004h -> ESC[?2031h (DEC mode 2031), 等长8B. anchor=前导2004h+共前缀ESC[? 全局唯一, 避开 reassertInputModes 里 movabs 内联的 1004h; 共前缀1b5b3f改后不变=>幂等. rendererStart/Flush 的 lea(0x3b71745/0x3b7266a)均指向此串"
+    },
+    {
+      "id": "color_scheme_dec2031_disable_45",
+      "strategy": "replace_at",
+      "anchor": "1b5b3f323030346c1b5b3f",
+      "delta_off": "0x8",
+      "original": "1b5b3f313030346c",
+      "patched": "1b5b3f323033316c",
+      "domain": "color-scheme",
+      "note": "Site #45: focus-reporting 写字符串 ESC[?1004l -> ESC[?2031l, 等长8B. anchor=前导2004l+共前缀ESC[? 全局唯一; rendererClose/Flush 的 lea(0x3b71b03/0x3b7263a)均指向此串"
+    },
+    {
+      "id": "color_scheme_force_mode_flush_43",
+      "symbol": "rendererFlush",
+      "strategy": "replace_bytes",
+      "func_off": "0x58b",
+      "original": "7535",
+      "patched": "eb35",
+      "verify_after": "4d85db745e48",
+      "verify_after_off": 2,
+      "domain": "color-scheme",
+      "note": "Site #43: flush 首帧无条件进 focus enable 块. jne +0x35 -> jmp +0x35 同目标(0x3b72662 写2031字符串); x64 变成每帧写2031而非仅首帧, 写操作幂等无害; 对齐上游 tbnz->b"
     }
   ]
 }
