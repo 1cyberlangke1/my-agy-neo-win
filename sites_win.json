@@ -396,6 +396,16 @@
       "patched": "eb2a",
       "domain": "cache-keepalive",
       "note": "Keepalive站点1: buildGatewayHTTPRequest 调用 setToolResultRoleToUser 后, test rcx,rcx; je 0x25158b2 (跳过 SessionId 清零块) 改为 jmp 同目标(eb2a), 无条件跳过清零 => 保留 GenerateContentRequest.SessionId; 对齐上游 cbz guard->b; 锚点含 call+mov+test 不含被改字节, 全局唯一 @0x2515876"
+    },
+    {
+      "id": "keepalive_preserve_full_prompt_prefix",
+      "strategy": "replace_at",
+      "anchor": "488b5020e8427e7ffc4989334989530848897020",
+      "delta_off": "0x14",
+      "original": "e852140000",
+      "patched": "9090909090",
+      "domain": "cache-keepalive",
+      "note": "Keepalive站点3b: beforeRequest 调用 trimLastBlock(5B call@0x389fa69) 改为 5×NOP, 保留完整 prompt prefix 供 keepalive 缓存; 调用后 rax 被覆盖返回值未用, NOP 安全; 对齐上游 bl trimLastBlock->NOP"
     }
   ]
 }
