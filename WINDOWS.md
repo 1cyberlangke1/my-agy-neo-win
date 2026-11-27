@@ -1,0 +1,80 @@
+# agy-neo on Windows (x64) — 安装与运行
+
+Windows 移植的核心原则与上游一致：**低跟随成本**。上游升级 `agy.exe` 或 `.sh` 脚本时，
+本仓库的补丁器只需更新 `sites_win.json` 数据；运行时脚本则**直接复用上游原版**，
+通过安装缺失的 Unix 工具链让它们原样运行，而不是重写脚本（重写会带来持续同步负担）。
+
+## 1. 组件状态
+
+| 组件 | Windows 方案 | 状态 |
+| :--- | :--- | :--- |
+| 二进制补丁器 | `patch_agy_win.py` + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ 可用，`--probe/--apply/--revert` |
+| 运行时脚本 `title.sh` / `statusline.sh` | **原版脚本 + zsh/jq/git**（不重写） | ✅ 实测原样运行 |
+| 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要 | ⏳ 按需 |
+| MCP `consult_gemini` | TCP loopback 适配（`consult_gemini/_compat.py`） | ✅ 已适配 |
+
+## 2. 前置依赖安装（关键）
+
+`title.sh` / `statusline.sh` 是 zsh 脚本，依赖 `zsh`、`jq`、`git`、`tail`、`sed`、`grep`。
+Windows 上用 MSYS2 一次装齐，**然后原样跑上游脚本**：
+
+```powershell
+# 若系统无 MSYS2，先安装（默认路径 C:\msys64），然后：
+& C:\msys64\usr\bin\pacman.exe -Sy
+& C:\msys64\usr\bin\pacman.exe -S zsh jq git --noconfirm
+```
+
+装完确认：
+
+```powershell
+& C:\msys64\usr\bin\zsh.exe --version   # zsh 5.9.2
+& C:\msys64\usr\bin\jq.exe --version    # jq-1.8.2
+```
+
+> 三个脚本在 zsh 下 `zsh -n` 语法检查全部通过；喂 StatusLineData JSON 实测：
+> `title.sh` 输出 `✦ agy-neo ⋅ Fix the bug`，`statusline.sh` 输出完整 truecolor powerline
+> （含 `main*` 分支脏标记）。**无需 Python 重写**。
+
+## 3. 让 agy.exe 调用脚本
+
+agy 从 `~/.gemini/antigravity-cli/settings.json` 读 `statusLine.command` / `title.command`，
+在 Windows 上用 `cmd /c <command>` 执行（二进制文档串确认）。因此 `command` 必须显式
+调用 zsh.exe 并传入脚本路径（`~` 会被 agy 展开）：
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "C:\\msys64\\usr\\bin\\zsh.exe -c ~/.gemini/antigravity-cli/statusline.sh",
+    "enabled": true
+  },
+  "title": {
+    "type": "command",
+    "command": "C:\\msys64\\usr\\bin\\zsh.exe -c ~/.gemini/antigravity-cli/title.sh",
+    "enabled": true
+  }
+}
+```
+
+把仓库里的 `statusline.sh` / `title.sh` / `agy-neo.conf` 复制到 `~/.gemini/antigravity-cli/`。
+（上游 `patch_agy.py --apply` 会在 Unix 上自动做这件事；Windows 用上面的补丁器二进制流程后，
+按本节手动同步脚本即可。）
+
+## 4. 二进制补丁
+
+```powershell
+python patch_agy_win.py --status                       # 查看补丁状态
+python patch_agy_win.py --probe                         # 校验全部站点定位（无需备份）
+python patch_agy_win.py --apply <path\to\agy.exe>       # 应用补丁（自动备份）
+python patch_agy_win.py --revert <path\to\agy.exe>      # 从备份还原
+```
+
+`pe_backend.py` 自动扫描 Go pclntab 定位符号，升级 agy 版本通常零改；站点数据集中在
+`sites_win.json`，升级时优先改数据、不改代码。
+
+## 5. MCP consult_gemini
+
+`consult_gemini/_compat.py` 已处理平台差异：Unix socket → TCP loopback、`fcntl` → `msvcrt`、
+`os.kill(pid,0)` → `OpenProcess` 探活（避免误杀）、事件循环切 `WindowsSelector`、
+agy 默认路径 `%LOCALAPPDATA%\agy\bin\agy.exe`。MCP 客户端走标准 stdio JSON-RPC，
+VS Code 扩展端无需改动。
