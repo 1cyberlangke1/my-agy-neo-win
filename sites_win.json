@@ -374,9 +374,9 @@
       "strategy": "write_abs",
       "offset": "0x46b8daf",
       "original": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-      "patched": "48baf0e1904b010000004839d3740f48ba10e3904b010000004839d3751948b8104d904b0100000048bb60c4474d01000000e9f3e54bff4889d84889cbe9e8e54bff",
+      "patched": "488d153a4a25074839d3740c488d154e4b25074839d37513488d0542b52407488d1d8b2cdc08e9ffe54bff4889d84889cbe9f4e54bffcccccccccccccccccccccccc",
       "domain": "color-scheme",
-      "note": "Site #47: .text 尾部 cave(tool_marks 后+9起)写 66B matcher leaf. 输入 rbx=interface type, rcx=data; cmp rbx,Dark/Light 类型 descriptor VA(0x14b90e1f0/0x14b90e310) 命中则 rax=bgMsg.type(0x14b904d10),rbx=&zerobase(0x14d47c460) 触发事件循环发 OSC11; 否则 rax=rbx,rbx=rcx 原样返回; 两个 jmp 都回 translateInputEvent leave;ret(0x143b777d9); 类型地址独立验证通过; apply 前全CC幂等"
+      "note": "Site #47: .text 尾部 cave(0x46b8daf, VA 0x1446b97af) 写 54B+12CC matcher leaf. 输入 rbx=interface type, rcx=data; lea rdx,[Dark/Light 类型](RIP 相对,ASLR 安全) 命中则 rax=bgMsg.type,rbx=&zerobase 触发事件循环发 OSC11; 否则 rax=rbx,rbx=rcx 原样返回; 两跳都回 translateInputEvent leave;ret(0x143b77dd9)"
     },
     {
       "id": "color_scheme_event_matcher_46_redirect",

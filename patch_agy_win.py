@@ -436,6 +436,35 @@ def _resolve_site34(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     redirect = b"\xe9" + struct.pack("<i", cave_va - (redirect_va + 5)) + b"\x90\x90\x90"
     if cur8 != _SITE34_ORIG8 and cur8 != redirect:
         raise PatchError(f"[site34] 重定向点字节漂移@{hex(redirect_fo)}: 期望 {_SITE34_ORIG8.hex()} 或 {redirect.hex()}, 实际 {cur8.hex()}")
+
+    # 上游 #34 语义还包含"改色后整体重绘"; x64 原函数收尾只有 notify(观察者), 不强制重绘。
+    # 不能从 cave 里 call Go 函数(返回地址不在 pclntab => runtime fatal), 因此直接把原
+    # `call notify` 的 rel32 改指向 RerenderAll: 返回地址仍在 .text, 栈映射合法。
+    for need_sym in ("store.(*Manager).notify", "store.(*Manager).RerenderAll"):
+        if need_sym not in funcs:
+            raise PatchError(f"[site34] 未定位到 {need_sym}")
+    notify_va = IB + pe_backend.file_off_to_rva(secs, funcs["store.(*Manager).notify"][0])
+    rerender_va = IB + pe_backend.file_off_to_rva(secs, funcs["store.(*Manager).RerenderAll"][0])
+    hooks: list[int] = []
+    pos = f0
+    while True:
+        k = data.find(bytes.fromhex("4889c8e8"), pos, f1)
+        if k < 0:
+            break
+        pos = k + 1
+        call_va = IB + pe_backend.file_off_to_rva(secs, k + 3)
+        if call_va + 5 + struct.unpack_from("<i", data, k + 4)[0] == notify_va:
+            hooks.append(k)
+    if len(hooks) != 1:
+        raise PatchError(f"[site34] 期望 1 个 notify 调用点, 实得 {len(hooks)}")
+    hook_fo = hooks[0]
+    call_fo = hook_fo + 3
+    call_va = IB + pe_backend.file_off_to_rva(secs, call_fo)
+    cur_call = bytes(data[call_fo:call_fo + 5])
+    new_call = b"\xe8" + struct.pack("<i", rerender_va - (call_va + 5))
+    cur_tgt = call_va + 5 + struct.unpack_from("<i", cur_call, 1)[0] if cur_call[0] == 0xE8 else None
+    if cur_tgt not in (notify_va, rerender_va):
+        raise PatchError(f"[site34] notify 调用点字节漂移@{hex(call_fo)}: {cur_call.hex()}")
     return [
         ({"id": "site34_polarity_cave", "domain": "palette-typography",
           "note": "#34 cave: sil->237/254 写 .data 页尾死区(无引用/不参与GC), RIP相对地址=ASLR安全; 只用 rdx/rcx 不碰栈映射"},
@@ -443,18 +472,26 @@ def _resolve_site34(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
         ({"id": "site34_setterminalbackground_redirect", "domain": "palette-typography",
           "note": "#34 重定向 SetTerminalBackground 极性写入(+0x158)到 cave, 复现原两条 mov"},
          redirect_fo, redirect),
+        ({"id": "site34_rerender_after_color", "domain": "palette-typography",
+          "note": "#34 上游语义: 写色后 RerenderAll。原函数末尾 `call notify` 改为 `call RerenderAll`(同一 Go 调用点, 栈映射合法); 本路径不再 notify"},
+         call_fo, new_call),
     ]
 
 
-def _find_uint8_color_type(data: bytes, set_range: tuple[int, int]) -> int:
-    """在 lipgloss.(*Style).set 内定位 1 字节颜色类型描述符。
-    input=PE 字节 + set 函数区间; output=类型描述符 VA。
-    预期=set 的前景快路径形如 `lea rdx,[type]; cmp rcx,rdx; jne; movzx ecx,[rdi]`:
-        颜色值按 1 字节解释, 因此把接口 data 指向可变字节即可让颜色"活"起来(#21 的核心机制)。
+def _find_indexed_color_type(
+    data: bytes, color_fn_range: tuple[int, int], rgbs: set[int]
+) -> int:
+    """从 lipgloss.Color 的数字色分支取出 ansi 256 色的接口实例类型。
+    input=PE 字节 + lipgloss.Color 函数区间 + ansi 索引色 RGBA 方法 VA 集合;
+    output=该 itab 的实例类型 VA。
+    预期=数字色 16..255 分支形如:
+        movzx ecx,cl; lea rdx,[颜色表]; lea rbx,[rdx+rcx*8]; lea rax,[itab]; leave; ret
+    且 itab.Fun[0] 必须指向 ansi 索引色的 RGBA(用方法地址判别, 不靠地址猜)。itab+8=实例类型。
     """
-    lo, hi = set_range
-    pat = bytes.fromhex("4839d10f85")
-    va_of = lambda fo: _IMAGE_BASE + pe_backend.file_off_to_rva(pe_backend.parse_pe_sections(data), fo)
+    lo, hi = color_fn_range
+    pat = bytes.fromhex("0fb6c9488d15")  # movzx ecx,cl; lea rdx,[rip+disp32]
+    secs = pe_backend.parse_pe_sections(data)
+    va_of = lambda fo: _IMAGE_BASE + pe_backend.file_off_to_rva(secs, fo)
     hits: list[int] = []
     pos = lo
     while True:
@@ -462,18 +499,21 @@ def _find_uint8_color_type(data: bytes, set_range: tuple[int, int]) -> int:
         if k < 0:
             break
         pos = k + 1
-        # 前置必须是 lea rdx,[rip+disp32](7 字节) 且后随 movzx ecx, byte [rdi]
-        if data[k - 7 : k - 4] != bytes.fromhex("488d15") or data[k + 9 : k + 12] != bytes.fromhex("0fb60f"):
+        # 校验完整形状: lea rbx,[rdx+rcx*8]; lea rax,[itab]; leave; ret
+        if data[k + 10 : k + 13] != bytes.fromhex("488d1c") or data[k + 14 : k + 17] != bytes.fromhex("488d05"):
             continue
-        tgt = va_of(k) + struct.unpack_from("<i", data, k - 4)[0]
-        # 校验类型描述符: Size_==1(1 字节类型)
-        secs = pe_backend.parse_pe_sections(data)
-        fo = pe_backend.rva_to_file_off(secs, tgt - _IMAGE_BASE)
-        if fo is None or struct.unpack_from("<Q", data, fo)[0] != 1:
+        if data[k + 21 : k + 23] != bytes.fromhex("c9c3"):
             continue
-        hits.append(tgt)
+        itab_va = va_of(k + 21) + struct.unpack_from("<i", data, k + 17)[0]
+        itab_fo = pe_backend.rva_to_file_off(secs, itab_va - _IMAGE_BASE)
+        if itab_fo is None:
+            continue
+        fun0 = struct.unpack_from("<Q", data, itab_fo + 24)[0]
+        if fun0 not in rgbs:  # 只接受 RGBA 方法属于 ansi 索引色的 itab
+            continue
+        hits.append(struct.unpack_from("<Q", data, itab_fo + 8)[0])
     if len(hits) != 1:
-        raise PatchError(f"[site21] 期望 1 个 1 字节颜色类型描述符, 实得 {len(hits)}")
+        raise PatchError(f"[site21] 期望 1 个 ansi 数字色实例类型, 实得 {len(hits)}")
     return hits[0]
 
 
@@ -482,14 +522,26 @@ def _resolve_site21(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     input=PE 字节/符号; output=[(站点配置, 文件偏移, 19 字节补丁)]。
     预期(等价上游 macOS #21, 无需 cave):
         bb        01 00 00 00   mov ebx,1        -> mov ebx,0x800  (backgroundKey)
-        48 8d 0d  <bool类型>     lea rcx,[bool]   -> lea rcx,[1字节颜色类型]
+        48 8d 0d  <bool类型>     lea rcx,[bool]   -> lea rcx,[ansi 数字色类型]
         48 8d 3d  <true指针>     lea rdi,[true]   -> lea rdi,[死区字节VA]
     定位链(与原作者同构): pal+0x40 前景 set -> 648B Style 拷贝 -> Bold set, 且其后出现 pal+0xD0。
     """
     if "lipgloss.(*Style).set" not in funcs:
         raise PatchError("[site21] 未定位到 lipgloss.(*Style).set")
+    if "lipgloss.Color" not in funcs:
+        raise PatchError("[site21] 未定位到 lipgloss.Color")
     set_fo, set_end = funcs["lipgloss.(*Style).set"]
-    color_type_va = _find_uint8_color_type(data, (set_fo, set_end))
+    # 背景色接口类型必须与 lipgloss 自己的数字色实例类型一致, 否则 set 的 any->color.Color 断言失败。
+    # 用 ansi 索引色 RGBA 方法地址判别 itab, 不靠地址猜。
+    secs0 = pe_backend.parse_pe_sections(data)
+    rgbs = {
+        _IMAGE_BASE + pe_backend.file_off_to_rva(secs0, funcs[n][0])
+        for n in ("ansi.IndexedColor.RGBA", "ansi.(*IndexedColor).RGBA")
+        if n in funcs
+    }
+    if not rgbs:
+        raise PatchError("[site21] 未定位到 ansi 索引色的 RGBA 方法")
+    color_type_va = _find_indexed_color_type(data, funcs["lipgloss.Color"], rgbs)
     set_va = _IMAGE_BASE + pe_backend.file_off_to_rva(pe_backend.parse_pe_sections(data), set_fo)
     slot_fo, bar_va = find_dead_data_slot(data)
 
@@ -595,7 +647,19 @@ def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
     """定位并验证所有站点。input=PE 字节; output=[(站点配置, 文件偏移, 补丁字节)]; 预期=失败快速报错。"""
     funcs = pe_backend.locate_target_functions_pe(data)
     # #21 需要 lipgloss 内部方法(非上游 TARGET_SYMBOLS), 单独按短名补齐。
-    funcs.update(pe_backend.locate_symbols_pe(data, {"lipgloss.(*Style).set"}))
+    funcs.update(
+        pe_backend.locate_symbols_pe(
+            data,
+            {
+                "lipgloss.(*Style).set",
+                "lipgloss.Color",
+                "ansi.IndexedColor.RGBA",
+                "ansi.(*IndexedColor).RGBA",
+                "store.(*Manager).notify",
+                "store.(*Manager).RerenderAll",
+            },
+        )
+    )
     resolved: list[tuple[dict, int, bytes]] = []
     for cfg in load_sites():
         sid = cfg["id"]
