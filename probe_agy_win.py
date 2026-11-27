@@ -288,6 +288,7 @@ def evidence(outdir: Path) -> int:
         ("#51f thinking_label",   "Thinking", lambda s: s.count("Thinking") == 0, lambda s: s.count("Thinking") > 0),
         ("#51f no_snippet",       "thought snippet", lambda s: has_snippet(s), lambda s: not has_snippet(s)),
         ("#50j no_phase_timer",   "phase suffix", lambda s: has_phase_suffix(s), lambda s: not has_phase_suffix(s)),
+        ("#9 cot_header ▾→∴",     "'▾ Thought'", lambda s: "▾ Thought" in s, lambda s: "∴ Thought" in s and "▾ Thought" not in s),
     ]
     # #25 横线去除: 用最终快照判断(stock 的 '> hello' 行有 ───, patched 无), raw 流式态不可靠
     snap_a = (outdir / "stock" / "final.txt").read_text(encoding="utf-8")
