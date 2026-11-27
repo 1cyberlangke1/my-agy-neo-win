@@ -23,6 +23,21 @@ def compare(old: Path, patched: Path, context: int = 0x40) -> int:
     old_sites = {c["id"]: (off, p) for c, off, p in pw.resolve_sites(old_data)}
     # patched 已打补丁: resolve_sites 应仍能定位(幂等), patched 字节应等于当前字节
     new_sites = {c["id"]: (off, p) for c, off, p in pw.resolve_sites(new_data)}
+    # 本移植有多个站点共用可执行 cave(tool_marks 字形、#47 matcher leaf、#34 cave),
+    # 上下文字节会落在别的站点的补丁区间内。上游 compare_sites 假设站点互不重叠,
+    # 这里改为: 比对上下文前把"所有已知站点补丁区间"清零(两侧同样处理), 只校验真正的 stock 代码未漂移。
+    patch_ranges = [(off, len(p)) for off, p in old_sites.values()] + [
+        (off, len(p)) for off, p in new_sites.values()
+    ]
+
+    def masked(data: bytes, lo: int, hi: int) -> bytes:
+        """取 [lo,hi) 并把覆盖其内的补丁区间置零。input=数据/区间; output=可安全对比的字节。"""
+        chunk = bytearray(data[lo:hi])
+        for o, ln in patch_ranges:
+            s, e = max(lo, o), min(hi, o + ln)
+            if s < e:
+                chunk[s - lo : e - lo] = b"\x00" * (e - s)
+        return bytes(chunk)
 
     print(f"stock 站点数: {len(old_sites)}, patched 站点数: {len(new_sites)}")
     only_old = set(old_sites) - set(new_sites)
@@ -42,9 +57,9 @@ def compare(old: Path, patched: Path, context: int = 0x40) -> int:
             notes.append(f"offset {off:#x}->{noff:#x}")
         if patch != npatch:
             notes.append(f"patched {patch.hex()}->{npatch.hex()}")
-        # stock 周边上下文对比(排除补丁字节本身)
-        around = lambda d: d[off - context : off] + d[off + len(patch) : off + len(patch) + context]
-        if delta := _word_diff(around(old_data), around(new_data)):
+        # stock 周边上下文对比(排除所有站点补丁区间, 含 cave 共享区)
+        lo, hi = off - context, off + len(patch) + context
+        if delta := _word_diff(masked(old_data, lo, hi), masked(new_data, lo, hi)):
             notes.append(f"周边 stock 字节漂移 {len(delta)} 处: {' '.join(delta[:8])}")
         if notes:
             drift += 1

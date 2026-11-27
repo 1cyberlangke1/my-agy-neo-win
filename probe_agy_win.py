@@ -348,6 +348,19 @@ def _spawn_pty(argv: list[str], cwd: Path, env: dict) -> tuple:
     return proc, q, raw, stop
 
 
+def _write_or_close(proc, text: str) -> bool:
+    """向 pty 写数据, 把"子进程已退出"转成返回值。
+    input=pty 句柄/待写文本; output=True=写入成功, False=pty 已关闭。
+    预期=上游 POSIX 下同义情况表现为 pump 提前 return 而非崩溃; winpty 抛 EOFError/OSError,
+          这里统一吞成 False 让调用方等效中止交互, 由后续检查报告失败。
+    """
+    try:
+        proc.write(text)
+        return True
+    except (EOFError, OSError):
+        return False
+
+
 def run_tui(binary: Path, out: Path, settings: dict) -> None:
     out.mkdir(parents=True, exist_ok=True)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Gemini)
@@ -382,17 +395,21 @@ def run_tui(binary: Path, out: Path, settings: dict) -> None:
                 raise RuntimeError(chunk)
             # Answer what bubbletea asks at startup: background color (dark), device attributes, cursor.
             if "\x1b]11;?" in chunk:
-                proc.write("\x1b]11;rgb:0000/0000/0000\x1b\\")
+                if not _write_or_close(proc, "\x1b]11;rgb:0000/0000/0000\x1b\\"):
+                    return
             if "\x1b[c" in chunk or "\x1b[0c" in chunk:
-                proc.write("\x1b[?62;22c")
+                if not _write_or_close(proc, "\x1b[?62;22c"):
+                    return
             if "\x1b[6n" in chunk:
-                proc.write(f"\x1b[{screen.row + 1};{min(screen.col, COLS - 1) + 1}R")
+                if not _write_or_close(proc, f"\x1b[{screen.row + 1};{min(screen.col, COLS - 1) + 1}R"):
+                    return
             screen.feed(chunk)
 
     try:
         pump(6)
         for name, keys, wait in ONBOARDING + SCENARIO:
-            proc.write(keys)
+            if not _write_or_close(proc, keys):
+                break
             pump(wait)
             if name:
                 (out / f"{name}.txt").write_text(screen.dump())
@@ -665,46 +682,64 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
                 raise RuntimeError(chunk)
             if "\x1b]11;?" in chunk:
                 osc_count[0] += 1
-                proc.write(bg_reply[0])
+                if not _write_or_close(proc, bg_reply[0]):
+                    return
             if "\x1b[c" in chunk or "\x1b[0c" in chunk:
-                proc.write("\x1b[?62;22c")
+                if not _write_or_close(proc, "\x1b[?62;22c"):
+                    return
             if "\x1b[6n" in chunk:
-                proc.write(f"\x1b[{screen.row + 1};{min(screen.col, COLS - 1) + 1}R")
+                if not _write_or_close(proc, f"\x1b[{screen.row + 1};{min(screen.col, COLS - 1) + 1}R"):
+                    return
             screen.feed(chunk)
 
+    turn1_dump = turn2_dump = light_dump = context_dump = ""
+    osc_before = osc_after = 0
+    pty_closed = False
     try:
         pump(4.0)
         for _ in range(4):
             dump = screen.dump()
             if any(k in dump for k in ("Do you trust", "Done", "Continue", "Next", "Accept", "Theme")):
-                proc.write("\r")
+                if not _write_or_close(proc, "\r"):
+                    raise EOFError("pty closed during onboarding")
                 pump(1.0)
             else:
                 break
         # Turn 1: verbosity=high + /thinking off -> folded 1-line summary (no body, no token count)
-        proc.write("first\r")
+        if not _write_or_close(proc, "first\r"):
+            raise EOFError("pty closed before turn 1")
         pump(3.5)
         turn1_dump = screen.dump()
 
         # Switch to /thinking on and run Turn 2 -> expanded body + closing header with 25 tokens
-        proc.write("/thinking on\r")
+        if not _write_or_close(proc, "/thinking on\r"):
+            raise EOFError("pty closed before /thinking on")
         pump(1.0)
-        proc.write("second\r")
+        if not _write_or_close(proc, "second\r"):
+            raise EOFError("pty closed before turn 2")
         pump(3.5)
         turn2_dump = screen.dump()
 
         # DEC Mode 2031 live dark -> light switch
         osc_before = osc_count[0]
         bg_reply[0] = "\x1b]11;rgb:ffff/ffff/ffff\x1b\\"
-        proc.write("\x1b[?997;2n")
+        if not _write_or_close(proc, "\x1b[?997;2n"):
+            raise EOFError("pty closed before DEC 2031 switch")
         pump(1.5)
         light_dump = screen.dump()
         osc_after = osc_count[0]
 
         # /context shows native Auto-compact override from AGY_CLI_AUTO_COMPACT_OVERRIDE=512K
-        proc.write("/context\r")
+        if not _write_or_close(proc, "/context\r"):
+            raise EOFError("pty closed before /context")
         pump(2.0)
         context_dump = screen.dump()
+    except (EOFError, OSError):
+        # 等价上游"pump 提前 return": 交互中止, 不伪造屏幕, 交由下面的检查如实报告。
+        pty_closed = True
+        osc_after = osc_count[0]
+        dump = screen.dump()
+        turn1_dump = turn2_dump = light_dump = context_dump = dump
     finally:
         stop.set()
         try:
@@ -718,6 +753,8 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
         shutil.rmtree(root, ignore_errors=True)
 
     failures: list[str] = []
+    if pty_closed:
+        failures.append("TUI process exited before the scripted turns completed (pty closed)")
     main_reqs = [b for p, b in reqs if "streamGenerateContent" in p and len(json.dumps(b)) >= 12000]
     if not main_reqs or not all(b.get("sessionId") for b in main_reqs):
         failures.append(f"SessionId missing on gateway request(s) ({len(main_reqs)} reqs)")
