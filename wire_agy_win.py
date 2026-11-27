@@ -46,11 +46,8 @@ if __name__ == "__main__":
     for model in MODELS:
         print(f"\n===== model={model} =====", flush=True)
         try:
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                fs = pool.submit(capture, stock, model), pool.submit(capture, patched, model)
-                sp, sb, s_work = fs[0].result()
-                pp, pb, p_work = fs[1].result()
+            sp, sb, s_work = capture(stock, model)
+            pp, pb, p_work = capture(patched, model)
         except Exception as e:
             print("  capture FAILED:", str(e)[:300], flush=True)
             continue
