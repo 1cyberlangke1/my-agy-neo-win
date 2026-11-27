@@ -216,6 +216,114 @@
       "patched": "e288b4",
       "domain": "cot-rendering",
       "note": "Site #9: 唯一 ' Thought Process' 后缀字面量, 用负偏移-3回到首字节把 ▾(e296be) 改成 ∴(e288b4), 都是3字节UTF-8等长; 锚点用不含被改字节的后缀保证 apply 前后稳定(幂等); 上游 CoT 头 ▾ Thought... -> ∴ Thought..."
+    },
+    {
+      "id": "render_user_prompt_no_rule_25",
+      "symbol": "renderUserPrompt",
+      "strategy": "replace_bytes",
+      "func_off": "0x713",
+      "original": "488b8c24b8020000",
+      "patched": "e924000000909090",
+      "verify_after": "488d3dfe9d5901",
+      "verify_after_off": 8,
+      "domain": "tui-styles",
+      "note": "Site #25: renderUserPrompt 去掉 ─── 规则前缀. strings.Join(lines,\"\\n\") 返回 (rax=ptr,rbx=len) 后, 原代码 concatstring3(rule,\"\\n\",joined) 拼接规则前缀; 改 8B 为 jmp +0x24(直奔 leave/ret)+3NOP, 直接返回 Join 结果=无规则的 user prompt; 中间无指令污染 rax/rbx; 对齐上游 b +0x24"
+    },
+    {
+      "id": "pending_trunc_reserve_bare_timer_50f",
+      "symbol": "pendingLineView",
+      "strategy": "replace_bytes",
+      "func_off": "0x58e",
+      "original": "4883c1fd",
+      "patched": "4883c1f6",
+      "verify_after": "488b9424a8010000",
+      "verify_after_off": 4,
+      "domain": "pending-line",
+      "note": "Site #50f: 文本截断预算给 bare timer 留 LABEL_RESERVE=10 列. lipgloss.Width 算出宽度后 sub frame/text 再 add rcx,-3, cmovg 传给 renderPendingPrefix; -3 -> -10 等长4B; 全函数唯一 width-3 预算(+0x3da/+0x3f7 是 concat 字符串长度非预算); 对齐上游 trunc_reserve 3->10"
+    },
+    {
+      "id": "sticky_header_one_line_30",
+      "symbol": "StickyPrompt",
+      "strategy": "replace_bytes",
+      "func_off": "0x2ef",
+      "original": "bb02000000",
+      "patched": "bb01000000",
+      "verify_after": "89d9c9c3",
+      "verify_after_off": 5,
+      "domain": "tui-styles",
+      "note": "Site #30: StickyPrompt 返回 1 元素 sticky header slice. mov ebx,2(slice len/cap) -> mov ebx,1; mov ecx,ebx; leave; ret 返回路径安全; 与 #31a/b/c 三处联动, 必须四处一致否则 header 错位; 对齐上游返回 len=1"
+    },
+    {
+      "id": "sticky_header_pin_height_31a",
+      "symbol": "pinHeader",
+      "strategy": "replace_bytes",
+      "func_off": "0x52f",
+      "original": "488d4c0afe",
+      "patched": "488d4c0aff",
+      "verify_after": "4885c9ba000000",
+      "verify_after_off": 5,
+      "domain": "tui-styles",
+      "note": "Site #31a: pinHeader 1行 sticky header 高度. lea rcx,[rdx+rcx-2] -> -1 (header 行数减1); 1字节立即数; 函数内唯一; 与 #30/#32/#33 联动"
+    },
+    {
+      "id": "sticky_header_item_threshold_31b",
+      "symbol": "stickyPromptItem",
+      "strategy": "replace_bytes",
+      "func_off": "0x38",
+      "original": "488d7b02",
+      "patched": "488d7b01",
+      "verify_after": "48897c24304889",
+      "verify_after_off": 4,
+      "domain": "tui-styles",
+      "note": "Site #31b: stickyPromptItem 1行阈值. lea rdi,[rbx+2] -> +1; 1字节立即数; 函数内唯一"
+    },
+    {
+      "id": "sticky_header_at_hittest_31c",
+      "symbol": "stickyPromptAt",
+      "strategy": "replace_bytes",
+      "func_off": "0x12",
+      "original": "4883fb02",
+      "patched": "4883fb01",
+      "verify_after": "73238400488b88",
+      "verify_after_off": 4,
+      "domain": "tui-styles",
+      "note": "Site #31c: stickyPromptAt 1行点击命中测试. cmp rbx,2 -> cmp rbx,1; 1字节立即数; 函数内唯一"
+    },
+    {
+      "id": "collapsed_thought_width_54i",
+      "symbol": "collapsedThinkingSnippet",
+      "strategy": "replace_bytes",
+      "func_off": "0x1c",
+      "original": "4883c1fe",
+      "patched": "4883c1e8",
+      "verify_after": "4883f90fba0f00",
+      "verify_after_off": 4,
+      "domain": "cot-rendering",
+      "note": "Site #54i: collapsed thought 单行宽度. add rcx,-2 -> -24, 给 '∴ Thought for Ns (snippet)' 单行留位; 等长4B; 对齐上游 width-2 -> width-24"
+    },
+    {
+      "id": "color_scheme_force_mode_start_41",
+      "symbol": "rendererStart",
+      "strategy": "replace_bytes",
+      "func_off": "0x33b",
+      "original": "7421",
+      "patched": "9090",
+      "verify_after": "488b5038488b42",
+      "verify_after_off": 2,
+      "domain": "color-scheme",
+      "note": "Site #41: resume 时无条件写 mode 字符串. cmp byte [r10+0x61](ReportFocus) 后的 je +0x21 跳过 WriteString 改为 NOP NOP, 无条件写; 无栈操作安全; 对齐上游 tbz guard->NOP"
+    },
+    {
+      "id": "color_scheme_force_mode_close_42",
+      "symbol": "rendererClose",
+      "strategy": "replace_bytes",
+      "func_off": "0x1d1",
+      "original": "7429",
+      "patched": "9090",
+      "verify_after": "488b9424580100",
+      "verify_after_off": 2,
+      "domain": "color-scheme",
+      "note": "Site #42: exit/suspend 时无条件写 mode 字符串. cmp byte [rdx+0x61](ReportFocus) 后 je +0x29 改 NOP NOP; 无栈操作安全; 对齐上游 tbz guard->NOP"
     }
   ]
 }
