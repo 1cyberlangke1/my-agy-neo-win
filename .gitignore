@@ -6,6 +6,9 @@ __pycache__/
 .claude/
 dist/
 
+# Local machine environment notes (not for publication).
+AGENTS.md
+
 # Google's originals, captured from the binary for local review; never published.
 templates/*/stock/
 templates/*/go_generated.md

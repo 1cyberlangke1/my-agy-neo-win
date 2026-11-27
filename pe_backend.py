@@ -201,6 +201,38 @@ def locate_target_functions_pe(data: bytes | bytearray) -> dict[str, tuple[int, 
     return found
 
 
+def locate_symbols_pe(data: bytes | bytearray, short_names: set[str]) -> dict[str, tuple[int, int]]:
+    """按短名定位任意 Go 函数(不限于 TARGET_SYMBOLS)。
+    input=PE 字节 + 短名集合(如 "lipgloss.(*Style).set"); output={短名:(start_off,end_off)};
+    预期=只返回命中的名字, 未命中不报错(由调用方决定是否必须存在)。
+    """
+    sections = parse_pe_sections(data)
+    pcln = find_pclntab(data, sections)
+    nfunc = struct.unpack_from("<Q", data, pcln + 8)[0]
+    funcname_base = pcln + struct.unpack_from("<Q", data, pcln + _PCLN_FUNCNAME_OFF)[0]
+    functab_base = pcln + struct.unpack_from("<Q", data, pcln + _PCLN_PCLN_OFF)[0]
+    text_start = struct.unpack_from("<Q", data, pcln + 24)[0]
+    text_file_base = (
+        rva_to_file_off(sections, text_start)
+        if text_start
+        else next(s.raw_ptr for s in sections if s.name == ".text")
+    )
+    found: dict[str, tuple[int, int]] = {}
+    for i in range(nfunc):
+        entry_off, fdata_off = struct.unpack_from("<II", data, functab_base + i * 8)
+        name_rel = struct.unpack_from("<i", data, functab_base + fdata_off + 4)[0]
+        name_start = funcname_base + name_rel
+        name_end = data.find(b"\0", name_start)
+        short = bytes(data[name_start:name_end]).decode("utf-8", "replace").split("/")[-1]
+        if short not in short_names or short in found:
+            continue
+        next_entry = struct.unpack_from("<I", data, functab_base + (i + 1) * 8)[0]
+        found[short] = (text_file_base + entry_off, text_file_base + next_entry)
+        if len(found) == len(short_names):
+            break
+    return found
+
+
 if __name__ == "__main__":
     import sys
 

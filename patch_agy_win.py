@@ -33,6 +33,8 @@ REPO = pathlib.Path(__file__).resolve().parent
 SITES_PATH = REPO / "sites_win.json"
 DEFAULT_BINARY = pathlib.Path(r"C:\Users\35317\AppData\Local\agy\bin\agy.exe")
 BACKUP_SUFFIX = ".win.orig"
+# PE 首选 ImageBase; ASLR 会改变运行时基址, 但镜像内 RIP 相对偏移不变, 故编码时用首选基址即可。
+_IMAGE_BASE = 0x140000000
 
 
 class PatchError(RuntimeError):
@@ -261,8 +263,10 @@ def _resolve_mark_redirect(data: bytes, funcs: dict[str, tuple[int, int]]) -> li
 
 
 def find_polarity_slot(data: bytes) -> tuple[int, int]:
-    """x64 等价于原作者 _halloween_logo_slices(...)[0][2]+23: 定位可写极性字节。
-    input=PE 字节; output=(文件偏移, VA); 预期=halloween.init 引用的两相邻 14 行死表, 首表 cap MSB 恒 0 可复用。
+    """⚠️仅作为机制核对: 定位 macOS 等价"死表 cap MSB"字节。Windows 上不可用于运行时写入。
+    input=PE 字节; output=(文件偏移, VA)。
+    预期/警告=实测写入 237/254 后 TUI 崩溃: 该表在 x64 仍被使用, cap 高位被改=>cap 变天文数字。
+            #34 的运行时写入改走 find_dead_data_slot(); 本函数保留用于证明两平台机制同构。
     """
     secs = pe_backend.parse_pe_sections(data)
     IB = 0x140000000
@@ -301,15 +305,297 @@ def find_polarity_slot(data: bytes) -> tuple[int, int]:
             hdr_va = a[0]
             bg_va = hdr_va + 23
             bg_fo = data_sec.raw_ptr + (bg_va - IB - data_sec.va)
-            if data[bg_fo] != 0:
-                raise PatchError(f"极性槽 {hex(bg_va)} 非零初始化")
+            # 未打补丁=0; 已打补丁=237(dark)/254(light)。其它值视为被破坏, 报错。
+            if data[bg_fo] not in (0, 237, 254):
+                raise PatchError(f"极性槽 {hex(bg_va)} 值异常 {data[bg_fo]}")
             return bg_fo, bg_va
     raise PatchError("未找到 halloween 两相邻 14 行死表(极性槽)")
+
+
+def find_dead_data_slot(data: bytes) -> tuple[int | None, int]:
+    """定位真正的死区字节: .data VirtualSize 之后、页对齐之前的零填充。
+    input=PE 字节; output=(文件偏移或 None, VA)。
+    预期=该字节不属于任何全局对象(无类型/无 GC 指针掩码)、无任何 rip-relative 引用、
+         位于 .data 最后一个已提交页内且加载时为零 => 运行时可安全写入, 不改任何可观测语义。
+    设计依据=macOS 用"死表 cap MSB"只因该表死后无引用; Windows 等价物需同样"无引用"。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    IB = 0x140000000
+    data_sec = next((s for s in secs if s.name == ".data"), None)
+    if data_sec is None:
+        raise PatchError("找不到 .data 段")
+    page = 0x1000
+    end = data_sec.va + data_sec.vsize
+    page_end = ((end + page - 1) // page) * page
+    if page_end - end < 16:
+        raise PatchError(f".data 页尾余量不足 16B({page_end - end:#x}), 需另选死区")
+    slot_va = IB + end + 8
+    # 校验: 下一个段不能侵入该页尾(否则字节属于别的段)
+    for s in secs:
+        if s.va > data_sec.va and s.va < page_end:
+            raise PatchError(f"段 {s.name} 侵入 .data 页尾, 死区不可用")
+    # 校验: 无 rip-relative 指令引用该地址(7字节 lea/mov 最常见形态)
+    text = next((s for s in secs if s.name == ".text"), None)
+    if text is not None:
+        lo, hi = text.raw_ptr, text.raw_ptr + text.raw_size
+        for i in range(lo, hi - 7):
+            if data[i] in (0x48, 0x4C) and data[i + 1] in (0x8D, 0x8B, 0x89, 0x8A) and (data[i + 2] & 0xC7) == 0x05:
+                insn_va = IB + text.va + (i - text.raw_ptr)
+                tgt = insn_va + 7 + struct.unpack_from("<i", data, i + 3)[0]
+                if tgt == slot_va:
+                    raise PatchError(f"死区 {hex(slot_va)} 被指令 @{hex(insn_va)} 引用, 不可用")
+    return pe_backend.rva_to_file_off(secs, slot_va - IB), slot_va
+
+# 在 SetTerminalBackground 的 `mov [rax+0x3f],sil; mov [rax+0x48],rdi` 处重定向到 cave:
+# 复现这两条 mov, 再由 sil(1=dark/2=light) 算 237/254 写入 bg_byte(死表 cap MSB), 跳回 +0x160。
+# 只用 rdx/rcx: 该点 rcx 到 +0x170 才重写、rdx 到 +0x174 call 前未读(已反汇编确认) => 不踩活寄存器、不碰 rsp/栈映射。
+_SITE34_ORIG8 = bytes.fromhex("4088703f48897848")               # mov [rax+0x3f],sil; mov [rax+0x48],rdi
+_SITE34_ANCHOR = bytes.fromhex("833d896f6b09007507")             # +0x160 cmp [rip+..],0; jne (稳定锚)
+_SITE34_BACK = 8                                                 # back anchor 在重定向点后 8 字节
+
+
+def _find_exec_cave(data: bytes, need: int) -> int:
+    """在可执行 cave 段(google_i/malloc_h)找 >=need 的 CC 空洞。input=数据/长度; output=文件偏移。"""
+    secs = pe_backend.parse_pe_sections(data)
+    for name in ("google_i", "malloc_h"):
+        s = next((x for x in secs if x.name == name), None)
+        if s is None:
+            continue
+        lo, hi = s.raw_ptr, s.raw_ptr + s.raw_size
+        i = lo
+        while i < hi:
+            if data[i] == 0xCC:
+                j = i
+                while j < hi and data[j] == 0xCC:
+                    j += 1
+                if j - i >= need:
+                    return i
+                i = j
+            else:
+                i += 1
+    raise PatchError(f"未找到 >= {need}B 的可执行 cave")
+
+
+def _resolve_site34(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """动态生成 #34 cave + 重定向两个站点(完全幂等, apply 前后同一批)。
+    input=PE 字节/符号; output=[(cave站点, cave_fo, cave字节), (重定向站点, redirect_fo, jmp字节)]。
+    依据(objdump 独立复核): 入口 test bl,bl -> edx=1(dark)/2(light) -> [rsp+0x27];
+          +0x158 前 movzbl 0x27(rsp),esi; cmp sil,[rax+0x3f]; 不等才写入;
+          +0x158 mov sil,[rax+0x3f]; mov rdi,[rax+0x48] => 复现后按 sil 算 237/254 写死区字节。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    IB = 0x140000000
+    bg_fo, bg_va = find_dead_data_slot(data)
+    f0, f1 = funcs["SetTerminalBackground"]
+    # +0x160 稳定锚(函数内唯一)
+    anchors = []
+    pos = f0
+    while True:
+        k = data.find(_SITE34_ANCHOR, pos, f1)
+        if k < 0:
+            break
+        anchors.append(k)
+        pos = k + 1
+    if len(anchors) != 1:
+        raise PatchError(f"[site34] SetTerminalBackground 内期望 1 个 +0x160 锚, 实得 {len(anchors)}")
+    anchor_fo = anchors[0]
+    redirect_fo = anchor_fo - _SITE34_BACK
+    back_va = IB + pe_backend.file_off_to_rva(secs, anchor_fo)
+    redirect_va = IB + pe_backend.file_off_to_rva(secs, redirect_fo)
+    cur8 = bytes(data[redirect_fo:redirect_fo + 8])
+    # 幂等找 cave: 已打补丁 -> 找 cave 前缀; 否则找 CC 空洞
+    marker = _SITE34_ORIG8 + bytes.fromhex("4080fe01")  # cave 前 12 字节
+    cave_fo = None
+    for name in ("google_i", "malloc_h"):
+        s = next((x for x in secs if x.name == name), None)
+        if s is None:
+            continue
+        k = data.find(marker, s.raw_ptr, s.raw_ptr + s.raw_size)
+        if k >= 0:
+            cave_fo = k
+            break
+    if cave_fo is None:
+        cave_fo = _find_exec_cave(data, 64)
+    cave_va = IB + pe_backend.file_off_to_rva(secs, cave_fo)
+    cave_rva = pe_backend.file_off_to_rva(secs, cave_fo)
+    slot_rva = bg_va - IB
+    # cave 代码
+    cave = bytearray(_SITE34_ORIG8)                       # 复现 mov [rax+0x3f],sil; mov [rax+0x48],rdi
+    cave += bytes.fromhex("4080fe01")                     # cmp sil,1
+    cave += bytes.fromhex("b9fe000000")                   # mov ecx,0xFE (254 light)
+    cave += bytes.fromhex("baed000000")                   # mov edx,0xED (237 dark)
+    cave += bytes.fromhex("0f44ca")                       # cmove ecx,edx (sil==1 -> 237)
+    # RIP 相对寻址(ASLR 安全): lea rdx,[rip+disp]; 图像内相对偏移在重定位后不变。
+    lea_off = len(cave)
+    disp = slot_rva - (cave_rva + lea_off + 7)
+    cave += bytes.fromhex("488d15") + struct.pack("<i", disp)  # lea rdx,[rip+disp]
+    cave += bytes.fromhex("880a")                         # mov [rdx],cl
+    jmp_va = cave_va + len(cave) + 5
+    cave += b"\xe9" + struct.pack("<i", back_va - jmp_va) # jmp +0x160
+    # 重定向 jmp
+    redirect = b"\xe9" + struct.pack("<i", cave_va - (redirect_va + 5)) + b"\x90\x90\x90"
+    if cur8 != _SITE34_ORIG8 and cur8 != redirect:
+        raise PatchError(f"[site34] 重定向点字节漂移@{hex(redirect_fo)}: 期望 {_SITE34_ORIG8.hex()} 或 {redirect.hex()}, 实际 {cur8.hex()}")
+    return [
+        ({"id": "site34_polarity_cave", "domain": "palette-typography",
+          "note": "#34 cave: sil->237/254 写 .data 页尾死区(无引用/不参与GC), RIP相对地址=ASLR安全; 只用 rdx/rcx 不碰栈映射"},
+         cave_fo, bytes(cave)),
+        ({"id": "site34_setterminalbackground_redirect", "domain": "palette-typography",
+          "note": "#34 重定向 SetTerminalBackground 极性写入(+0x158)到 cave, 复现原两条 mov"},
+         redirect_fo, redirect),
+    ]
+
+
+def _find_uint8_color_type(data: bytes, set_range: tuple[int, int]) -> int:
+    """在 lipgloss.(*Style).set 内定位 1 字节颜色类型描述符。
+    input=PE 字节 + set 函数区间; output=类型描述符 VA。
+    预期=set 的前景快路径形如 `lea rdx,[type]; cmp rcx,rdx; jne; movzx ecx,[rdi]`:
+        颜色值按 1 字节解释, 因此把接口 data 指向可变字节即可让颜色"活"起来(#21 的核心机制)。
+    """
+    lo, hi = set_range
+    pat = bytes.fromhex("4839d10f85")
+    va_of = lambda fo: _IMAGE_BASE + pe_backend.file_off_to_rva(pe_backend.parse_pe_sections(data), fo)
+    hits: list[int] = []
+    pos = lo
+    while True:
+        k = data.find(pat, pos, hi)
+        if k < 0:
+            break
+        pos = k + 1
+        # 前置必须是 lea rdx,[rip+disp32](7 字节) 且后随 movzx ecx, byte [rdi]
+        if data[k - 7 : k - 4] != bytes.fromhex("488d15") or data[k + 9 : k + 12] != bytes.fromhex("0fb60f"):
+            continue
+        tgt = va_of(k) + struct.unpack_from("<i", data, k - 4)[0]
+        # 校验类型描述符: Size_==1(1 字节类型)
+        secs = pe_backend.parse_pe_sections(data)
+        fo = pe_backend.rva_to_file_off(secs, tgt - _IMAGE_BASE)
+        if fo is None or struct.unpack_from("<Q", data, fo)[0] != 1:
+            continue
+        hits.append(tgt)
+    if len(hits) != 1:
+        raise PatchError(f"[site21] 期望 1 个 1 字节颜色类型描述符, 实得 {len(hits)}")
+    return hits[0]
+
+
+def _resolve_site21(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """Site #21: 把 resolveStyles 里 UserPrompt 的 `Bold(true)` 改成"背景色=活字节"。
+    input=PE 字节/符号; output=[(站点配置, 文件偏移, 19 字节补丁)]。
+    预期(等价上游 macOS #21, 无需 cave):
+        bb        01 00 00 00   mov ebx,1        -> mov ebx,0x800  (backgroundKey)
+        48 8d 0d  <bool类型>     lea rcx,[bool]   -> lea rcx,[1字节颜色类型]
+        48 8d 3d  <true指针>     lea rdi,[true]   -> lea rdi,[死区字节VA]
+    定位链(与原作者同构): pal+0x40 前景 set -> 648B Style 拷贝 -> Bold set, 且其后出现 pal+0xD0。
+    """
+    if "lipgloss.(*Style).set" not in funcs:
+        raise PatchError("[site21] 未定位到 lipgloss.(*Style).set")
+    set_fo, set_end = funcs["lipgloss.(*Style).set"]
+    color_type_va = _find_uint8_color_type(data, (set_fo, set_end))
+    set_va = _IMAGE_BASE + pe_backend.file_off_to_rva(pe_backend.parse_pe_sections(data), set_fo)
+    slot_fo, bar_va = find_dead_data_slot(data)
+
+    rs_fo, rs_end = funcs["resolveStyles"]
+    anchor_pat = bytes.fromhex("440f1170f8")  # movups [rax-8],xmm14 (648B 拷贝尾)
+    cands: list[tuple[int, int]] = []
+    pos = rs_fo
+    while True:
+        k = data.find(anchor_pat, pos, rs_end)
+        if k < 0:
+            break
+        pos = k + 1
+        j = k + 5
+        imm = struct.unpack_from("<I", data, j + 9)[0]
+        if (
+            data[j : j + 4] == bytes.fromhex("488d8424")
+            and data[j + 8] == 0xBB
+            and imm in (1, 0x800)  # 原版 Bold / 已补丁 backgroundKey
+            and data[j + 13 : j + 16] == bytes.fromhex("488d0d")
+            and data[j + 20 : j + 23] == bytes.fromhex("488d3d")
+            and data[j + 27] == 0xE8
+            and _IMAGE_BASE + pe_backend.file_off_to_rva(pe_backend.parse_pe_sections(data), j + 32)
+            + struct.unpack_from("<i", data, j + 28)[0]
+            == set_va
+        ):
+            cands.append((k, j + 8))
+    picked: list[tuple[int, int, int]] = []
+    for anchor, bold in cands:
+        # 648B 拷贝源槽
+        src = None
+        p = anchor
+        while True:
+            q = data.rfind(bytes.fromhex("be0a000000"), max(rs_fo, anchor - 0x100), p)
+            if q < 0:
+                break
+            if data[q - 8 : q - 4] == bytes.fromhex("488d9424"):
+                src = struct.unpack_from("<i", data, q - 4)[0]
+                break
+            p = q
+        if src is None:
+            continue
+        # 该拷贝源上的前景 set(key=0x400) 及其接口槽
+        fg = None
+        p = max(rs_fo, anchor - 0x200)
+        while True:
+            q = data.find(bytes.fromhex("bb00040000"), p, anchor)
+            if q < 0:
+                break
+            p = q + 1
+            if data[q - 8 : q - 4] == bytes.fromhex("488d8424") and struct.unpack_from("<i", data, q - 4)[0] == src:
+                if data[q + 5] == 0xE8 and _IMAGE_BASE + pe_backend.file_off_to_rva(
+                    pe_backend.parse_pe_sections(data), q + 10
+                ) + struct.unpack_from("<i", data, q + 6)[0] == set_va:
+                    fg = q
+        if fg is None:
+            continue
+        slots: list[int] = []
+        p = max(rs_fo, fg - 0x80)
+        while True:
+            q = data.find(bytes.fromhex("488b8c24"), p, fg)
+            if q < 0:
+                break
+            p = q + 1
+            s = struct.unpack_from("<i", data, q + 4)[0]
+            if data[q + 8 : q + 11] != bytes.fromhex("4885c9"):
+                continue
+            k2 = data.find(bytes.fromhex("488bbc24"), q, fg)
+            if k2 > 0 and struct.unpack_from("<i", data, k2 + 4)[0] == s + 8:
+                slots.append(s)
+        if len(slots) != 1:
+            continue
+        s = slots[0]
+        # 结构链尾: 之后应出现 pal+0xD0 (ToolName) 的前景加载
+        if data.find(bytes.fromhex("488b8c24") + struct.pack("<i", s + 0x90), bold, bold + 0x500) >= 0:
+            picked.append((bold, s, src))
+    if len(picked) != 1:
+        raise PatchError(f"[site21] UserPrompt Bold 调用点期望 1 个, 实得 {len(picked)}")
+    off, pal40_slot, copy_src = picked[0]
+
+    secs = pe_backend.parse_pe_sections(data)
+    va_of = lambda fo: _IMAGE_BASE + pe_backend.file_off_to_rva(secs, fo)
+    # 三条指令等长替换
+    orig = bytes(data[off : off + 19])
+    if orig[0] != 0xBB or struct.unpack_from("<I", orig, 1)[0] not in (1, 0x800):
+        raise PatchError(f"[site21] Bold 调用点首指令漂移@{hex(off)}: {orig.hex()}")
+    lea_rcx_va = va_of(off + 5)
+    lea_rdi_va = va_of(off + 12)
+    patched = (
+        bytes.fromhex("bb00080000")  # mov ebx,0x800 -> backgroundKey
+        + b"\x48\x8d\x0d" + struct.pack("<i", color_type_va - (lea_rcx_va + 7))
+        + b"\x48\x8d\x3d" + struct.pack("<i", bar_va - (lea_rdi_va + 7))
+    )
+    if orig not in (bytes.fromhex("bb01000000") + orig[5:], patched):
+        raise PatchError(f"[site21] 调用点字节既非原版也非已补丁@{hex(off)}: {orig.hex()}")
+    return [
+        ({"id": "site21_user_prompt_adaptive_bg", "domain": "palette-typography",
+          "note": f"#21 UserPrompt Bold(true) -> Background(1字节颜色类型@0x{color_type_va:x}, 活字节@0x{bar_va:x}); pal+0x40槽=0x{pal40_slot:x}"},
+         off, patched)
+    ]
 
 
 def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
     """定位并验证所有站点。input=PE 字节; output=[(站点配置, 文件偏移, 补丁字节)]; 预期=失败快速报错。"""
     funcs = pe_backend.locate_target_functions_pe(data)
+    # #21 需要 lipgloss 内部方法(非上游 TARGET_SYMBOLS), 单独按短名补齐。
+    funcs.update(pe_backend.locate_symbols_pe(data, {"lipgloss.(*Style).set"}))
     resolved: list[tuple[dict, int, bytes]] = []
     for cfg in load_sites():
         sid = cfg["id"]
@@ -379,6 +665,10 @@ def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
             resolved.append((cfg, off, patch))
         elif strategy == "mark_redirect":
             resolved.extend(_resolve_mark_redirect(data, funcs))
+        elif strategy == "site34_cave":
+            resolved.extend(_resolve_site34(data, funcs))
+        elif strategy == "site21_bg":
+            resolved.extend(_resolve_site21(data, funcs))
         elif strategy == "write_abs":
             # 绝对文件偏移写入(用于 .text cave leaf/跳转注入, 无稳定锚点):
             # offset=绝对fo, original=应用前字节(默认全零填充=full CC), patched=目标字节。

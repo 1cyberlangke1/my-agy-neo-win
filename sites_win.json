@@ -426,6 +426,18 @@
       "patched": "9090",
       "domain": "pending-line",
       "note": "Site #50j: pendingLineView test sil,sil; je 0x3f8c3d4 (sil==0跳timer路径) 改为 2×NOP, 无条件落入空串快路径(xor ebx,ebx; xor eax,eax; jmp 0x3f8c48a), 抑制 activityPhaseTimer.elapsed 每阶段 shimmer(Thinking... 5s), 只保留 turn-wide aside; 对齐上游 NOP tbz gate; ⚠️先前误改成eb09(jmp强制走timer路径,语义相反)已修正为9090; 锚点含12B前缀+test sil,sil 全局唯一@0x3f8c3ba 不含被改字节"
+    },
+    {
+      "id": "site34_cave",
+      "strategy": "site34_cave",
+      "domain": "palette-typography",
+      "note": "Site #34 等效: SetTerminalBackground 极性写入(+0x158)重定向到可执行 cave, 由 sil(1=dark/2=light) 算 237/254 写入 bg_byte(死表 cap MSB), 再跳回 +0x160。只用 rcx/rdx(该点均死), 不碰 rsp/栈映射; 写的是运行时才写的死表字节, patch 时保持 0。"
+    },
+    {
+      "id": "site21_user_prompt_bg",
+      "strategy": "site21_bg",
+      "domain": "palette-typography",
+      "note": "Site #21 等效: resolveStyles 里 UserPrompt 的 Bold(true) 改成 backgroundKey(0x800)+1字节颜色类型(接口 data 指向 .data 页尾死区活字节); 结构链=pal+0x40前景 set -> 648B Style 拷贝 -> Bold set -> 后续 pal+0xD0。与原版同一处语义, 无需 cave。"
     }
   ]
 }
