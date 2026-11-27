@@ -1,0 +1,147 @@
+# Prompt-cache keepalive telemetry on Windows (PE / x86-64)
+
+The macOS build exposes `modelapiccpa.(*keepAlives)` telemetry through eleven patch sites
+(`cache-keepalive`). The Windows `v1.5.18` binary compiles the same feature with different
+shapes: `keepAlivePings` reads two remote feature flags instead of a TTL, the writer hooks sit
+on `leave; ret` epilogues instead of fixed ARM64 `ret` words, and there is no
+`__noptrbss` pair to borrow. This note records the x64 layout the Windows port relies on, so a
+version bump only needs new offsets, not a new design.
+
+Everything below is verified against
+`%LOCALAPPDATA%\agy\bin\agy.exe` (`v1.5.18`, `245461240` bytes, preferred image base
+`0x140000000`, ASLR on).
+
+## 1. Go reflection metadata
+
+`moduledata.types` is recovered the same way the macOS resolver does it: the type descriptor
+loaded by `tea.RequestBackgroundColor` has its `Str` name-offset at `+40`, so
+`types_base = name_record - Str`.
+
+| Item | File offset / value |
+| --- | --- |
+| `types_base` | `0xad94780` |
+| `*tea.backgroundColorMsg` descriptor | `0xb903b10` (`Str = 0x827da7`) |
+| `*types.StatusLineData` descriptor | `0xc36df40` |
+| `StatusLineData` size / ptr-bytes | `0x150` / `0x148` |
+| `StatusLineData` fields slice | `desc + 56` (ptr, len, cap) |
+| `StatusLineData.SessionID` | byte offset `0x10` (string: ptr/len) |
+| `StatusLineData.TerminalWidth` type | `0x14b7c0b70` (`int`) |
+| trailing slot | field 28, offset `0x148`, name record `0xb5a3065` |
+| `*modelapiccpa.keepAlive` descriptor | `0xc1eee98` (size `0x68`) |
+| `keepAlive.refreshedAt` | `0x28` (`time.Time`: wall, ext, loc) |
+| `keepAlive.pingsSent` | `0x48` |
+| `keepAlive.pingsLeft` | `0x50` |
+
+The page of `abi.StructType` that the port uses is 56 bytes (48-byte `abi.Type` + `PkgPath
+Name`), unlike the macOS resolver's 48; the field slice starts at `desc + 56`.
+
+`abi.Name` decoding matches the macOS reader: header byte, LEB128 name length, name bytes,
+and — when `header & 0x02` — an LEB128 tag length plus the tag. The trailing
+`statusLineDataInternal` record has header `0x08`; the replacement record this port injects
+uses `0x03` (exported + has tag), `14`, `CacheKeepalive`, `30`,
+`json:"cache_keepalive,omitempty"`.
+
+## 2. Runtime functions
+
+| Symbol | File offset | Notes |
+| --- | --- | --- |
+| `modelapiccpa.keepAlivePings` | `0x389f420`–`0x389f4c0` | returns the touch budget; arg 1 is a feature-provider interface |
+| `modelapiccpa.(*keepAlives).beforeRequest` | `0x389f4c0`–`0x389ffe0` | stores the budget into `entry+0x50` at `0x389fd3d` |
+| `modelapiccpa.(*keepAlives).scheduleNextPingLocked` | `0x38a02c0`–`0x38a0440` | single `leave; ret` at `0x38a03f0` |
+| `modelapiccpa.(*keepAlives).ping` | `0x38a0440`–`0x38a0b80` | four `mapdelete_faststr` exits |
+| `modelapiccpa.(*keepAlives).stopLocked` | `0x38a0b80`–`0x38a0c40` | one `mapdelete_faststr` exit |
+| `store.BuildStatusLineData` | `0x3dae420`–`0x3dafca0` | single `leave; ret` at `0x3daf402` |
+| `modelapiccpa.trimLastBlock` | `0x38a0ec0`–`0x38a1220` | dead after the call site is NOPed; 864 B code cave |
+| `os.Getenv` | resolved by symbol | called from the rewritten `keepAlivePings` |
+
+### 2.1 Touch budget
+
+Stock Windows `keepAlivePings` answers two feature flags through the provider it is handed:
+`enable-prompt-cache-keep-alive` (len `0x1e`) and `prompt_cache_keep_alive_max_pings`
+(len `0x21`). Its return value is passed as the fifth argument of `beforeRequest` and lands
+in `keepAlive.pingsLeft`. The port replaces the body with `os.Getenv("AGY_CACHE_MAX_TOUCHES")`
+and the same parser the macOS cave uses: default `4`, a single digit, or two digits
+(`10`..`99`); anything that is not a leading digit (`off`, `false`) means `0`, which disables
+touches. The call to `os.Getenv` keeps the stock call PC (`+0x3a`) so the pclntab stack map
+still lines up.
+
+### 2.2 Frame slots at the hook points
+
+| Hook | frame base `rsp` slots |
+| --- | --- |
+| `scheduleNextPingLocked` | traj ptr `+0x68`, len `+0x70`, entry `+0x78` |
+| `ping` | traj ptr `+0xf0`, len `+0xf8`, entry `+0x100` |
+| `stopLocked` | traj ptr `+0x40`, len `+0x48` |
+| `BuildStatusLineData` | return value `rax` = `*types.StatusLineData` |
+
+`ping`'s four mapdelete exits (first `leave` within `0x60` bytes of the call):
+
+| exit | file offset | state |
+| --- | --- | --- |
+| after `call 0xb4a0` @ `0x38a05b7` | `leave` `0x38a05de` | failed |
+| after `call 0xb4a0` @ `0x38a0a4b` | `leave` `0x38a0a62` | exhausted (`pingsLeft` store at `0x38a0a1f` precedes it) |
+| after `call 0xb4a0` @ `0x38a0ac0` | `leave` `0x38a0ad7` | failed |
+| after `call 0xb4a0` @ `0x38a0b00` | `leave` `0x38a0b17` | failed |
+| `stopLocked` `call 0xb4a0` @ `0x38a0c04` | `leave` `0x38a0c09` | clear |
+
+## 3. Hook encoding on x64
+
+Every `leave; ret` is followed by live code, so the port never overwrites more than the two
+epilogue bytes. Instead it hijacks the nearest instruction of five bytes or more that the stubs
+can replay, then continues at the next instruction:
+
+| Site | hijacked bytes | replays | continue at |
+| --- | --- | --- | --- |
+| `scheduleNextPingLocked` | `0x38a03ec` `48 89 41 58 c9` (`mov [rcx+0x58],rax; leave`) | store, then `leave; ret` | — |
+| `ping` failed #1 | `0x38a05d4` `mov rax,[rsp+0x68]` | `mov rax,[rsp+0x68]` | `0x38a05d9` |
+| `ping` exhausted | `0x38a0a55` `mov rdx,[rsp+0xd0]` | `mov rdx,[rsp+0xd0]` | `0x38a0a5d` |
+| `ping` failed #2 | `0x38a0ac5` `mov byte [rsp+0x37],0` | same | `0x38a0aca` |
+| `ping` failed #3 | `0x38a0b05` `mov byte [rsp+0x37],0` | same | `0x38a0b0a` |
+| `stopLocked` | `0x38a0bfa` `mov rcx,[rsp+0x40]` | same | `0x38a0bff` |
+| `BuildStatusLineData` | `0x3daf3ff` `48 89 c8 c9 c3` (`mov rax,rcx; leave; ret`) | `mov rax,rcx`, then `leave; ret` | — |
+
+All injected code lives in `trimLastBlock` (`0x38a0ec0`, 864 B, R-X, still a real pclntab
+function so `call`/`ret` unwinding stays valid). Constants and read-only data sit in the same
+cave. Two writable `uint64` globals live in the last virtual page of `.data`, past the
+section's virtual size (`0xf6d3670`), which the loader commits and zero-fills:
+
+| global | RVA |
+| --- | --- |
+| `g_hash` (`lo32` trajectory hash, `hi32` session hash) | `0xf6d3680` |
+| `g_val` (packed telemetry) | `0xf6d3688` |
+
+`0xf6d3678` is already the live background byte used by sites #21/#34, so the three do not
+collide.
+
+## 4. Packing and session affinity
+
+`g_val` keeps the same 52-bit layout `statusline.sh` decodes:
+
+```
+bits  0..33  refreshedAt Unix seconds (clamped, >0 else 0)
+bits 34..41  touches sent        (clamped 0..255)
+bits 42..49  touches left        (clamped 0..255)
+bits 50..51  state: 0 clear, 1 live, 2 exhausted, 3 failed
+```
+
+`g_hash` holds two 32-bit FNV-1a hashes:
+
+- `lo32` — hash of the trajectory ID. A fresh turn (`pingsSent == 0`) claims it; a
+  background touch or a stop verifies it and ignores stale conversations.
+- `hi32` — hash of `StatusLineData.SessionID`. The first non-empty session claims it without
+  clearing turn-one telemetry; a different session (`/new`, `/resume`) clears both the
+  trajectory hash and `g_val` before publishing.
+
+`time.Time` produces the timestamp through the same arithmetic as the macOS writer:
+monotonic wall (`bit 63` set) → `((wall >> 30) & (1<<33 - 1)) + ext + wallToInternal`, else
+`ext`, then `- unixToInternal` (`wallToInternal = 0xdd7b17f80`,
+`unixToInternal = 0xe7791f700`), clamp negatives to zero and mask to 34 bits.
+
+## 5. Exposing the field
+
+`types.StatusLineData`'s trailing slot (field 28, byte offset `0x148`) is rewritten from
+`statusLineDataInternal` to `CacheKeepalive` by replacing the 16-byte `StructField`
+`(Name, Typ)` pair with `(cave abi.Name, TerminalWidth's int type)`. `BuildStatusLineData`'s
+single return then tail-jumps through the session-affinity reader, which stores `g_val` into
+`[rax+0x148]` and returns `rax` unchanged. `json:"cache_keepalive,omitempty"` comes from the
+injected `abi.Name` tag, so the status line sees the field without any change to the Go source.

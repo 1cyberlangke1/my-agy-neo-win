@@ -43,6 +43,12 @@ import threading
 import time
 from pathlib import Path
 
+_HERE = Path(__file__).resolve().parent
+# 同 patch_agy_win.py: win/ 与仓库根都在 sys.path 上, 依赖上游 patch_agy/prompt_templates。
+for _p in (_HERE, _HERE.parent):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
 from winpty import PtyProcess
 
 import capture_prompt_win as capture_prompt

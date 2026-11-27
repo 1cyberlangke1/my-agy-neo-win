@@ -18,11 +18,17 @@ import pathlib
 import struct
 import sys
 
+_HERE = pathlib.Path(__file__).resolve().parent
+for _p in (_HERE, _HERE.parent):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
 import pe_backend
 
 IMAGE_BASE = 0x140000000
 ROOT = b"google3/third_party/jetski/prompt/template_provider/templates/"
-TEMPLATES = pathlib.Path(__file__).resolve().parent / "templates"
+# 上游 templates/ 在仓库根, 与 macOS 版共用同一份 vX 目录。
+TEMPLATES = _HERE.parent / "templates"
 
 
 def slots_from_pe(data: bytes) -> dict[str, tuple[int, bytes]]:

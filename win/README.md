@@ -15,6 +15,32 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 | MCP `consult_gemini` | TCP loopback 适配（`consult_gemini/_compat.py`） | ✅ 已适配 |
 | 系统提示词模板覆盖 | `prompt_templates_win.py`（复用 `templates/`，PE 地址换算） | ✅ 已适配 |
 
+## 1b. `win/` 目录结构
+
+与仓库根保持同样的分布：脚本放顶层，按语义分篇的文档放 `references/`。
+
+```
+win/
+├── README.md                    本文件
+├── patch_agy_win.py             PE 补丁器（数据驱动，站点在 sites_win.json）
+├── pe_backend.py                PE 段表 / Go pclntab 符号定位
+├── sites_win.json               站点数据（锚点 / 原始字节 / 补丁字节）
+├── x64codec.py                  x86-64 跳转与重定位编码
+├── symdis.py                    符号化反汇编（--func / --addr）
+├── probe_agy_win.py             live 探针（本地 mock gateway + pywinpty）
+├── capture_prompt_win.py        loopback 请求录制
+├── wire_agy_win.py              线上形态比对
+├── sites_diff_win.py            stock/patched 字节漂移比对
+├── prompt_templates_win.py      系统提示词模板覆盖
+├── statusline_win.sh            statusline.sh 的本机适配副本
+├── hub-wrapper_win.sh           hub-wrapper.sh 的本机适配副本
+└── references/
+    └── windows-keepalive-telemetry.md
+```
+
+上游文件（`patch_agy.py`、`probe_agy.py`、`prompt_templates.py`、`templates/`）仍在仓库根，
+Windows 脚本以只读方式复用它们；`templates/` 的 vX 目录两边共用。
+
 ## 2. 前置依赖安装（关键）
 
 `title.sh` / `statusline.sh` 是 zsh 脚本，依赖 `zsh`、`jq`、`git`、`tail`、`sed`、`grep`。
@@ -84,11 +110,13 @@ VS Code 扩展若 spawn `~/.gemini/bin/agy`，还需把 `hub-wrapper_win.sh` 装
 
 ## 4. 二进制补丁
 
+在本仓库根目录执行（补丁脚本都在 `win/` 下）：
+
 ```powershell
-python patch_agy_win.py --status                       # 查看补丁状态
-python patch_agy_win.py --probe                         # 校验全部站点定位（无需备份）
-python patch_agy_win.py --apply <path\to\agy.exe>       # 应用补丁（自动备份）
-python patch_agy_win.py --revert <path\to\agy.exe>      # 从备份还原
+python win\patch_agy_win.py --status                       # 查看补丁状态
+python win\patch_agy_win.py --probe                         # 校验全部站点定位（无需备份）
+python win\patch_agy_win.py --apply <path\to\agy.exe>       # 应用补丁（自动备份）
+python win\patch_agy_win.py --revert <path\to\agy.exe>      # 从备份还原
 ```
 
 `pe_backend.py` 自动扫描 Go pclntab 定位符号，升级 agy 版本通常零改；站点数据集中在
@@ -97,9 +125,9 @@ python patch_agy_win.py --revert <path\to\agy.exe>      # 从备份还原
 系统提示词模板覆盖（5 个 `.tmpl` 槽，Windows/macOS 模板内容一致）：
 
 ```powershell
-python prompt_templates_win.py probe
-python prompt_templates_win.py apply  --binary <path\to\agy.exe>
-python prompt_templates_win.py revert --binary <path\to\agy.exe>
+python win\prompt_templates_win.py probe
+python win\prompt_templates_win.py apply  --binary <path\to\agy.exe>
+python win\prompt_templates_win.py revert --binary <path\to\agy.exe>
 ```
 
 apply 时会生成 `<exe>.tplbak` 整文件备份，revert 从它恢复（字节完全一致）。

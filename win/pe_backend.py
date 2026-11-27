@@ -18,6 +18,14 @@ import hashlib
 import json
 import pathlib
 import struct
+import sys
+
+_HERE = pathlib.Path(__file__).resolve().parent
+# 本文件可能被 win/ 里的脚本直接 import(那时 win/ 不在 sys.path), 也可能被仓库根导入;
+# 两个目录都放进去 => `import patch_agy`(上游, 在仓库根) 总能解析。
+for _p in (_HERE, _HERE.parent):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 import patch_agy
 
@@ -100,9 +108,13 @@ def file_off_to_rva(sections: list[Section], off: int) -> int | None:
 
 
 def rva_to_file_off(sections: list[Section], rva: int) -> int | None:
-    """RVA -> 文件偏移。input=段表+RVA; output=文件偏移或 None; 预期=函数 entry 换算回文件位置。"""
+    """RVA -> 文件偏移。input=段表+RVA; output=文件偏移或 None; 预期=函数 entry 换算回文件位置。
+
+    段尾判定取 max(vsize, raw_size): PE 里 raw_size 才是文件真实字节数, google_i 这类
+    段的 vsize(0x119) 小于 raw_size(0x200), 只按 vsize 会把段尾可执行 cave 误判成无字节。
+    """
     for s in sections:
-        if s.va <= rva < s.va + s.vsize:
+        if s.va <= rva < s.va + max(s.vsize, s.raw_size):
             return s.raw_ptr + (rva - s.va)
     return None
 

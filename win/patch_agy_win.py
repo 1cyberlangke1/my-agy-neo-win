@@ -26,11 +26,18 @@ import pathlib
 import struct
 import sys
 
+_HERE = pathlib.Path(__file__).resolve().parent
+# 目录约定: 本文件在 win/, 上游 patch_agy.py 在仓库根。
+# 两个目录都进 sys.path => 从仓库根运行 `python win/...` 与从 win/ 内运行都能解析依赖。
+for _p in (_HERE, _HERE.parent):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
 import patch_agy
 import pe_backend
 import x64codec
 
-REPO = pathlib.Path(__file__).resolve().parent
+REPO = _HERE
 SITES_PATH = REPO / "sites_win.json"
 DEFAULT_BINARY = pathlib.Path(r"C:\Users\35317\AppData\Local\agy\bin\agy.exe")
 BACKUP_SUFFIX = ".win.orig"
@@ -1663,15 +1670,15 @@ def _resolve_keepalive(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[t
         sites.append(({"id": sid, "domain": "cache-keepalive", "note": note}, off, patched))
 
     # 8) cave 本体: trimLastBlock 的唯一 caller 已被 NOP, 整个函数体可当 helper 与常量区。
+    #    幂等: 已补丁时 cur == cave, 仍要把这个站点报出来(否则重解析会少一个站点, 计数漂移)。
     cur = bytes(data[tlb_lo : tlb_lo + len(cave)])
-    if cur != cave:
-        if bytes(data[tlb_lo : tlb_lo + 4]) != bytes.fromhex("493b6610"):
-            raise PatchError(f"trimLastBlock 序言漂移@{hex(tlb_lo)}: {data[tlb_lo:tlb_lo+4].hex()}")
-        sites.append((
-            {"id": "keepalive_cave", "domain": "cache-keepalive",
-             "note": "modelapiccpa.trimLastBlock -> keepalive 遥测写者/读侧/解析器与 CacheKeepalive abi.Name"},
-            tlb_lo, cave,
-        ))
+    if cur != cave and bytes(data[tlb_lo : tlb_lo + 4]) != bytes.fromhex("493b6610"):
+        raise PatchError(f"trimLastBlock 序言漂移@{hex(tlb_lo)}: {data[tlb_lo:tlb_lo+4].hex()}")
+    sites.append((
+        {"id": "keepalive_cave", "domain": "cache-keepalive",
+         "note": "modelapiccpa.trimLastBlock -> keepalive 遥测写者/读侧/解析器与 CacheKeepalive abi.Name"},
+        tlb_lo, cave,
+    ))
 
     _mk("keepalive_pings_env",
         "modelapiccpa.keepAlivePings -> 读 AGY_CACHE_MAX_TOUCHES(默认 4, 0 禁用)",
@@ -1810,6 +1817,148 @@ def _resolve_site7b(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     ]
 
 
+_S22_CHEVRON = b"\x1b[2m> \x1b[22m"   # 11B: 上游 Site #22 的暗淡 "> " 前缀
+_S22_MARKER = b"\xe2\x81\xab"        # stock 首行前缀(不可见标记 U+206B, 3B)
+
+
+def _resolve_site22(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """#22: renderUserPrompt 首行前缀换成暗淡的 `> `。
+
+    input=PE 字节 + 符号表; output=[(字符串站点, cave fo, 11B), (代码站点, lea fo, 12B)];
+    预期=stock 与已补丁二进制都能定位(幂等), 结构不符时报错。
+
+    等价依据(上游: adr x1,chevron; nop; mov x2,#0xb):
+      x64 里首行前缀由 `lea rbx,[rip+U+206B](3B); mov ecx,3` 交给
+      runtime.concatstring2 的 a0=(rbx,rcx)。把这两条 12B 改成
+      `lea rbx,[rip+chevron]; mov ecx,0xb`, 前缀就从不可见标记变成
+      `ESC[2m> ESC[22m`, 与上游字节完全同义(仍复用同一个 concat, 不新增调用)。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    if "renderUserPrompt" not in funcs:
+        raise PatchError("#22 缺少符号 renderUserPrompt")
+    f0, f1 = funcs["renderUserPrompt"]
+
+    hits = []
+    pos = f0
+    while pos < f1:
+        k = data.find(b"\x48\x8d\x1d", pos, f1)          # lea rbx,[rip+disp32]
+        if k < 0:
+            break
+        imm = data[k + 7 : k + 12]
+        if imm[:1] == b"\xb9":                           # mov ecx, imm32
+            disp = struct.unpack_from("<i", data, k + 3)[0]
+            tgt_rva = pe_backend.file_off_to_rva(secs, k) + 7 + disp
+            tgt_fo = pe_backend.rva_to_file_off(secs, tgt_rva)
+            cur = bytes(data[tgt_fo : tgt_fo + 11]) if tgt_fo is not None else b""
+            if (imm == b"\xb9\x03\x00\x00\x00" and cur[:3] == _S22_MARKER) or (
+                imm == b"\xb9\x0b\x00\x00\x00" and cur == _S22_CHEVRON
+            ):
+                hits.append(k)
+        pos = k + 1
+    if len(hits) != 1:
+        raise PatchError(f"#22 首行前缀命中 {len(hits)} 处(期望1): {[hex(h) for h in hits]}")
+    lea_fo = hits[0]
+
+    google = next((s for s in secs if s.name == "google_i"), None)
+    if google is None:
+        raise PatchError("#22 缺少 google_i 段")
+    cave_fo = google.raw_ptr + google.raw_size - 16      # 空洞尾部, 避开 #34/#7b 的分配
+    if bytes(data[cave_fo : cave_fo + 11]) not in (_S22_CHEVRON, b"\xcc" * 11):
+        raise PatchError(f"#22 字符串位置被占用@{hex(cave_fo)}")
+
+    lea_rva = pe_backend.file_off_to_rva(secs, lea_fo)
+    cave_rva = pe_backend.file_off_to_rva(secs, cave_fo)
+    disp = cave_rva - (lea_rva + 7)
+    patched = b"\x48\x8d\x1d" + struct.pack("<i", disp) + b"\xb9\x0b\x00\x00\x00"
+
+    return [
+        ({"id": "render_user_prompt_chevron_22_str", "domain": "user-prompt",
+          "note": "#22 暗淡 `> ` 前缀字符串(11B, 放在 google_i 空洞尾部)"},
+         cave_fo, _S22_CHEVRON),
+        ({"id": "render_user_prompt_chevron_22", "domain": "user-prompt",
+          "note": "#22 render.renderUserPrompt -> 首行前缀从不可见标记 U+206B 换成暗淡 `ESC[2m> ESC[22m`(上游 adr chevron; nop; mov x2,#0xb 的 x64 等价)"},
+         lea_fo, patched),
+    ]
+
+
+_S24_MAGIC = b"S24\x01"
+_S24_CODE = 37
+
+
+def _resolve_site24(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """#24: renderUserPrompt 的用户提示行改成整行铺满的背景条。
+
+    input=PE 字节 + 符号表; output=[(cave 站点, fo, 37B), (重定向站点, lea fo, 8B)];
+    预期=stock 与已补丁二进制都能定位(幂等), 结构不符时报错。
+
+    等价依据(上游 72B: `mov x5,#0x2800; str x5,[x4]; str x2,[x4,#0x78]` + 清 rule 槽):
+      x64 里这段风格是 0x288B 的 lipgloss.Style 拷贝, 放在 rsp(Type 元数据: props@+0,
+      width@+0x78, size=0x288); 终端宽度在入口 rcx, 存于 [rsp+0x116b8]。把
+      `lea rax,[rsp+0x348]`(8B) 换成 jmp 到 cave, cave 内写 props=0x2800、width=终端宽度,
+      再复现那条 lea 跳回 `mov ebx,1`。rule 槽的清零由 #25(去横线)等价覆盖。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    IB = 0x140000000
+    if "renderUserPrompt" not in funcs:
+        raise PatchError("#24 缺少符号 renderUserPrompt")
+    f0, f1 = funcs["renderUserPrompt"]
+
+    stock = bytes.fromhex("488d842448030000")      # lea rax,[rsp+0x348]
+    hits, pos = [], f0
+    while pos < f1:
+        k = data.find(stock, pos, f1)
+        if k < 0:
+            break
+        # 只认紧跟 `mov ebx,1; mov ecx,ebx; call Style.Render` 的那处(其余 4 处是同形 lea)
+        if bytes(data[k + 8 : k + 15]) == b"\xbb\x01\x00\x00\x00\x89\xd9":
+            hits.append(k)
+        pos = k + 1
+    magic_at = data.find(_S24_MAGIC)
+
+    if len(hits) == 0:
+        if magic_at < 0:
+            raise PatchError("#24 锚点与 cave 标记同时缺失, 无法定位")
+        cave_fo = magic_at - _S24_CODE
+        if bytes(data[cave_fo : cave_fo + 4]) != bytes.fromhex("48c70424"):
+            raise PatchError(f"#24 cave 头字节异常@{hex(cave_fo)}")
+        rel = struct.unpack_from("<i", data, cave_fo + _S24_CODE - 5 + 1)[0]
+        resume_rva = pe_backend.file_off_to_rva(secs, cave_fo + _S24_CODE) + rel
+        resume_fo = pe_backend.rva_to_file_off(secs, resume_rva)
+        if resume_fo is None:
+            raise PatchError("#24 cave 回跳目标不可解析")
+        site_fo = resume_fo - 8
+    else:
+        site_fo = hits[0]                                # 第一处 = rule 风格(其余 4 处是同形 lea)
+        cave_fo = (magic_at - _S24_CODE) if magic_at >= 0 else 0xD5EF980
+
+    cur = bytes(data[cave_fo : cave_fo + _S24_CODE])
+    if cur not in (b"\xcc" * _S24_CODE, cur) or not (cur == b"\xcc" * _S24_CODE or cur[:4] == bytes.fromhex("48c70424")):
+        raise PatchError(f"#24 cave 位置被占用@{hex(cave_fo)}")
+
+    site_rva = pe_backend.file_off_to_rva(secs, site_fo)
+    cave_rva = pe_backend.file_off_to_rva(secs, cave_fo)
+    blk = _X64Block(cave_rva)
+    blk.raw(bytes.fromhex("48c7042400280000"))     # mov qword [rsp], 0x2800 (props: 整宽背景)
+    blk.raw(bytes.fromhex("488b8424b8160100"))     # mov rax, [rsp+0x116b8] (终端宽度)
+    blk.raw(bytes.fromhex("4889842478000000"))     # mov [rsp+0x78], rax      (width)
+    blk.raw(bytes.fromhex("488d842448030000"))     # lea rax, [rsp+0x348]    (复现)
+    blk.jmp(site_rva + 8)                          # 回到 mov ebx,1
+    cave = blk.build() + _S24_MAGIC
+    if len(cave) != _S24_CODE + len(_S24_MAGIC):
+        raise PatchError(f"#24 cave 长度 {len(cave)} != {_S24_CODE + len(_S24_MAGIC)}")
+
+    redirect = x64codec.jmp_rel32(site_rva, cave_rva) + b"\x90" * 3
+
+    return [
+        ({"id": "render_user_prompt_fullwidth_24_cave", "domain": "user-prompt",
+          "note": "#24 cave: Style.props=0x2800 + width=终端宽度, 复现 lea rax,[rsp+0x348] 后回跳"},
+         cave_fo, cave),
+        ({"id": "render_user_prompt_fullwidth_24", "domain": "user-prompt",
+          "note": "#24 render.renderUserPrompt -> 用户提示整行背景条(上游 mov x5,#0x2800; str x5,[x4]; str x2,[x4,#0x78] 的 x64 等价)"},
+         site_fo, redirect),
+    ]
+
+
 def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
     """定位并验证所有站点。input=PE 字节; output=[(站点配置, 文件偏移, 补丁字节)]; 预期=失败快速报错。"""
     funcs = pe_backend.locate_target_functions_pe(data)
@@ -1914,6 +2063,10 @@ def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
             resolved.extend(_resolve_keepalive(data, funcs))
         elif strategy == "site7b_cave":
             resolved.extend(_resolve_site7b(data, funcs))
+        elif strategy == "site22_chevron":
+            resolved.extend(_resolve_site22(data, funcs))
+        elif strategy == "site24_fullwidth":
+            resolved.extend(_resolve_site24(data, funcs))
         elif strategy == "write_abs":
             # 绝对文件偏移写入(用于 .text cave leaf/跳转注入, 无稳定锚点):
             # offset=绝对fo, original=应用前字节(默认全零填充=full CC), patched=目标字节。

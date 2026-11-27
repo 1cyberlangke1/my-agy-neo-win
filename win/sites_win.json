@@ -488,6 +488,30 @@
       "note": "#54f 折叠 snippet 与 header 之间的 `\\n` 长度 1->0, 由两行变一行"
     },
     {
+      "id": "command_elbow_48b_reply_style",
+      "symbol": "renderStyledLines",
+      "strategy": "replace_bytes",
+      "func_off": "0x10b",
+      "original": "488db42408030000",
+      "patched": "488db42418080000",
+      "verify_after": "bf0a000000440f1036",
+      "verify_after_off": 8,
+      "domain": "command-elbow",
+      "note": "#48b render.renderStyledLines -> 肘部改用回复样式 Styles[+0x510](stock 借 Styles[0], 自 #21 后有用户条背景变灰块); x64 里把整份 Style 拷贝的源 lea rsi,[rsp+0x308] 改成 +0x818(=+0x308+0x510)"
+    },
+    {
+      "id": "site24_user_prompt_fullwidth",
+      "strategy": "site24_fullwidth",
+      "domain": "user-prompt",
+      "note": "#24 render.renderUserPrompt -> 用户提示整行背景条(上游 mov x5,#0x2800; str x5,[x4]; str x2,[x4,#0x78] 的 x64 等价: Style.props=0x2800 + width=终端宽度)"
+    },
+    {
+      "id": "site22_user_prompt_chevron",
+      "strategy": "site22_chevron",
+      "domain": "user-prompt",
+      "note": "#22 render.renderUserPrompt -> 首行前缀从不可见标记 U+206B 换成暗淡 `ESC[2m> ESC[22m`(上游 adr chevron; nop; mov x2,#0xb 的 x64 等价, 复用同一 concatstring2 调用)"
+    },
+    {
       "id": "site7b_zero_max_tokens",
       "strategy": "site7b_cave",
       "domain": "context-window",
