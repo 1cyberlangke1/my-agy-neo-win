@@ -289,6 +289,13 @@ def evidence(outdir: Path) -> int:
         ("#51f no_snippet",       "thought snippet", lambda s: has_snippet(s), lambda s: not has_snippet(s)),
         ("#50j no_phase_timer",   "phase suffix", lambda s: has_phase_suffix(s), lambda s: not has_phase_suffix(s)),
     ]
+    # #25 横线去除: 用最终快照判断(stock 的 '> hello' 行有 ───, patched 无), raw 流式态不可靠
+    snap_a = (outdir / "stock" / "final.txt").read_text(encoding="utf-8")
+    snap_b = (outdir / "patched" / "final.txt").read_text(encoding="utf-8")
+    rule = re.compile(r">\s*hello─{3,}")
+    checks.append(("#25 no_prompt_rule", "snapshot rule",
+                   lambda _s: rule.search(snap_a) is not None,
+                   lambda _s: rule.search(snap_b) is None))
     bad = 0
     print("\n===== 站点效果证据 =====")
     for site, label, want_a, want_b in checks:
