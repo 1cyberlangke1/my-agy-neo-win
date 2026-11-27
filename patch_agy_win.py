@@ -28,6 +28,7 @@ import sys
 
 import patch_agy
 import pe_backend
+import x64codec
 
 REPO = pathlib.Path(__file__).resolve().parent
 SITES_PATH = REPO / "sites_win.json"
@@ -1179,6 +1180,531 @@ def _resolve_site54(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     ]
 
 
+# ---------------------------------------------------------------------------
+# cache-keepalive 遥测组(strategy=keepalive_telemetry)
+#
+# 上游 macOS 版把 modelapiccpa 原生 keepalive 的内部状态打包成 52bit 整数, 经
+# StatusLineData 尾部槽位(CacheKeepalive)暴露给 statusline.sh。Windows 版形态不同
+# (细节见 references/windows-keepalive-telemetry.md):
+#   - keepAlivePings 查两个远程 feature flag, 不调用 os.Getenv
+#   - 写者 hook 只能落在 leave;ret 之前的 >=5B 可重放指令上
+#   - 没有 __noptrbss 备用全局 -> 借用 .data 末页的活字节
+# 本组是等价实现: 打包格式、会话亲和规则、四态语义与上游一致, 地址/编码按 x64 重排。
+# ---------------------------------------------------------------------------
+
+KEEPALIVE_G_HASH_RVA = 0xF6D3680  # lo32=轨迹 FNV, hi32=会话 FNV
+KEEPALIVE_G_VAL_RVA = 0xF6D3688   # 打包后的遥测值
+_GO_WALL_TO_INTERNAL = 0xDD7B17F80
+_GO_UNIX_TO_INTERNAL = 0xE7791F700
+
+# v1.5.18 实测的函数内偏移(hook 点/重放窗口)。升级版本时按 stock 字节校验失败重推导。
+_KP_BODY_OFF = 0x18          # keepAlivePings: 保留 stock 序言, 从这里重写函数体
+_KP_BODY_LEN = 78            # +0x18..+0x65(含 call os.Getenv 于 stock call PC +0x3a)
+_KP_DONE_OFF = 0x44          # mov eax,edx; leave; ret 的落点
+_KP_CALL_OFF = 0x3A - _KP_BODY_OFF  # stock `call` 在函数体内的偏移(栈映射按这个 PC 对齐)
+_HOOKS = (
+    # (站点 id, 函数符号, 函数内偏移, stock 窗口, state, 重放字节, 续跑偏移, 需跨 hook 保留的寄存器)
+    # 注意: 该窗口 5B 含 `leave`(c9) 本身, 所以重放必须带上 leave, 续跑点落在
+    # 窗口之后的 ret(+0x131)。曾把续跑点写成 +0x130(= 被 jmp 覆盖的 c9 字节),
+    # 结果跳到指令中间, TUI 静默退出。
+    ("keepalive_sched_hook", "scheduleNextPingLocked", 0x12C,
+     "48894158c9", 1, "48894158c9", 0x131, ""),
+    ("keepalive_ping_failed1", "keepAlivesPing", 0x194,
+     "488b442468", 3, "488b442468", 0x199, ""),
+    ("keepalive_ping_exhausted", "keepAlivesPing", 0x615,
+     "488b9424d0000000", 2, "488b9424d0000000", 0x61D, ""),
+    ("keepalive_ping_failed2", "keepAlivesPing", 0x685,
+     "c644243700", 3, "c644243700", 0x68A, ""),
+    ("keepalive_ping_failed3", "keepAlivesPing", 0x6C5,
+     "c644243700", 3, "c644243700", 0x6CA, ""),
+    ("keepalive_stop_hook", "keepAlivesStopLocked", 0x7A,
+     "488b4c2440", 0, "488b4c2440", 0x7F, "rax,rbx"),
+)
+_PUSH_REG = {"rax": b"\x50", "rbx": b"\x53", "rcx": b"\x51", "rdx": b"\x52", "rsi": b"\x56", "rdi": b"\x57"}
+_POP_REG = {"rax": b"\x58", "rbx": b"\x5b", "rcx": b"\x59", "rdx": b"\x5a", "rsi": b"\x5e", "rdi": b"\x5f"}
+_BSL_HOOK_DELTA = 0x0FDF     # BuildStatusLineData: 48 89 c8 c9 c3
+_BSL_HOOK_STOCK = "4889c8c9c3"
+# 尾部槽位(StatusLineData+0x148)在 stock 里唯一的指针式读取点, 见 keepalive_field_consumer_nil
+_BSL_FIELD_READ_DELTA = 0x08AA
+_BSL_FIELD_READ_STOCK = "488bbf48010000"
+_ENV_NAME = b"AGY_CACHE_MAX_TOUCHES"
+_FIELD_NAME = b"CacheKeepalive"
+_FIELD_TAG = b'json:"cache_keepalive,omitempty"'
+
+
+class _X64Block:
+    """x64 指令块装配器: raw 字节 + 标签 + 相对转移 fixup。
+
+    input=本块起始 RVA; output=.build() 的机器码; 预期=fixup 在 build 时解析, 越界抛错。
+    为什么不手算 disp: cave 里几十条相对跳转, 手算极易差一位(踩过), 标签化后交给
+    x64codec 统一编码, 再用 capstone 反汇编复核。
+    """
+
+    _PUSH10 = bytes.fromhex("5053515256574150415141524153")
+    _POP10 = bytes.fromhex("415b415a415941585f5e5a595b58")
+    _PUSH9 = bytes.fromhex("53515256574150415141524153")
+    _POP9 = bytes.fromhex("415b415a415941585f5e5a595b")
+
+    def __init__(self, base_rva: int) -> None:
+        self.base = base_rva
+        self.buf = bytearray()
+        self._labels: dict[str, int] = {}
+        self._fix: list[tuple[str, int, object]] = []
+
+    def raw(self, chunk: bytes) -> "_X64Block":
+        self.buf += chunk
+        return self
+
+    def label(self, name: str) -> "_X64Block":
+        if name in self._labels:
+            raise PatchError(f"重复标签: {name}")
+        self._labels[name] = len(self.buf)
+        return self
+
+    def jmp(self, target) -> "_X64Block":
+        self._fix.append(("jmp", len(self.buf), target))
+        self.buf += b"\xe9\0\0\0\0"
+        return self
+
+    def jcc(self, cond: str, target) -> "_X64Block":
+        self._fix.append(("jcc", len(self.buf), (cond, target)))
+        self.buf += b"\x0f\x80\0\0\0\0"
+        return self
+
+    def call(self, target) -> "_X64Block":
+        self._fix.append(("call", len(self.buf), target))
+        self.buf += b"\xe8\0\0\0\0"
+        return self
+
+    def lea(self, rd: int, target) -> "_X64Block":
+        """lea r64,[rip+disp32]; target=绝对 RVA 或本块标签。"""
+        self._fix.append(("lea", len(self.buf), (rd, target)))
+        self.buf += b"\x48\x8d\x05\0\0\0\0"
+        return self
+
+    def jmp_r11(self) -> "_X64Block":
+        """jmp r11: 共享 cave 返回各 hook 续点(不压栈 => 不破坏帧/栈映射)。"""
+        return self.raw(b"\x41\xff\xe3")
+
+    def rva(self, target) -> int:
+        if isinstance(target, int):
+            return target
+        return self.base + self._labels[target]
+
+    def build(self) -> bytes:
+        out = bytearray(self.buf)
+        for kind, at, target in self._fix:
+            src = self.base + at
+            if kind == "jcc":
+                cond, dst = target
+                out[at : at + 6] = x64codec.jcc_rel32(cond, src, self.rva(dst))
+            elif kind == "lea":
+                rd, dst = target
+                dest = self.rva(dst)
+                disp = dest - (src + 7)
+                if not -(1 << 31) <= disp < (1 << 31):
+                    raise PatchError(f"lea rip 目标越界: {dest:#x}")
+                rex = 0x48 | (0x04 if rd >= 8 else 0)
+                out[at : at + 7] = bytes([rex, 0x8D, ((rd & 7) << 3) | 0x05]) + struct.pack("<i", disp)
+            else:
+                enc = x64codec.jmp_rel32 if kind == "jmp" else x64codec.call_rel32
+                out[at : at + 5] = enc(src, self.rva(target))
+        return bytes(out)
+
+
+def _scan_rip_leas_any(data: bytes, secs, lo: int, hi: int) -> list[tuple[int, int, int]]:
+    """扫 lea r64,[rip+disp32]。input=范围; output=[(指令fo, 目标VA, 寄存器号)]。"""
+    out = []
+    for i in range(lo, hi - 6):
+        if data[i] in (0x48, 0x49, 0x4C, 0x4D) and data[i + 1] == 0x8D and (data[i + 2] & 0xC7) == 0x05:
+            rd = ((data[i] >> 2) & 1) * 8 + ((data[i + 2] >> 3) & 7)
+            disp = struct.unpack_from("<i", data, i + 3)[0]
+            out.append((i, _IMAGE_BASE + pe_backend.file_off_to_rva(secs, i) + 7 + disp, rd))
+    return out
+
+
+def _go_name_record(data: bytes, name: bytes) -> int:
+    """定位 abi.Name 记录 fo: [hdr][len][name]...; 预期=唯一, 否则报错。"""
+    hits, pos = [], 0
+    while True:
+        i = data.find(name, pos)
+        if i < 0:
+            break
+        if i >= 2 and data[i - 1] == len(name):
+            hits.append(i - 2)
+        pos = i + 1
+    if len(hits) != 1:
+        raise PatchError(f"abi.Name {name!r} 记录命中 {len(hits)} 处(期望1)")
+    return hits[0]
+
+
+def _go_struct_type(data: bytes, secs, name: bytes, types_base_fo: int) -> tuple[int, int, int, list[tuple[int, bytes, int, int, int]]]:
+    """按名字读 Go StructType 元数据。
+
+    input=数据/段表/类型名(不带 */types_base 的 file offset;
+    output=(desc_fo, size, ptrbytes, [(slot_fo, name, type_va, byte_off, name_va)...]);
+    预期=唯一命中(desc%8==0 且 kind==struct), 否则给人话报错。
+    """
+    rec = _go_name_record(data, name)
+    noff = struct.pack("<i", rec - types_base_fo)
+    rdata = next(s for s in secs if s.name == ".rdata")
+    lo, hi = rdata.raw_ptr, rdata.raw_ptr + rdata.raw_size
+    descs, pos = [], lo
+    while True:
+        p = data.find(noff, pos, hi)
+        if p < 0:
+            break
+        desc = p - 40
+        if desc >= lo and desc % 8 == 0 and (data[desc + 23] & 0x1F) == 0x19 and (data[desc + 20] & 0x02):
+            descs.append(desc)
+        pos = p + 1
+    if len(descs) != 1:
+        raise PatchError(f"类型 {name!r} 描述符命中 {len(descs)} 处(期望1)")
+    desc = descs[0]
+    size, ptrb = struct.unpack_from("<QQ", data, desc)
+    fptr, flen, fcap = struct.unpack_from("<QQQ", data, desc + 56)
+    if not (0 < flen <= 512 and fcap >= flen):
+        raise PatchError(f"类型 {name!r} 字段切片异常: len={flen} cap={fcap}")
+    foff = pe_backend.rva_to_file_off(secs, fptr - _IMAGE_BASE)
+    fields = []
+    for i in range(flen):
+        slot = foff + i * 24
+        nm_va, ty_va, byte_off = struct.unpack_from("<QQQ", data, slot)
+        nm_fo = pe_backend.rva_to_file_off(secs, nm_va - _IMAGE_BASE)
+        nlen = data[nm_fo + 1]
+        fields.append((slot, bytes(data[nm_fo + 2 : nm_fo + 2 + nlen]), ty_va, byte_off, nm_va))
+    return desc, size, ptrb, fields
+
+
+def _go_types_base(data: bytes, secs, funcs: dict[str, tuple[int, int]]) -> int:
+    """由 tea.RequestBackgroundColor 返回的类型描述符反推 moduledata.types 的首地址(fo)。"""
+    lo, hi = funcs["RequestBackgroundColor"]
+    leas = _scan_rip_leas_any(data, secs, lo, min(hi, lo + 0x80))
+    if not leas:
+        raise PatchError("tea.RequestBackgroundColor 里找不到类型描述符的 lea")
+    desc_fo = pe_backend.rva_to_file_off(secs, leas[0][1] - _IMAGE_BASE)
+    str_off = struct.unpack_from("<i", data, desc_fo + 40)[0]
+    rec = _go_name_record(data, b"*tea.backgroundColorMsg")
+    types_base = rec - str_off
+    if types_base < 0:
+        raise PatchError("types_base 反推为负数(Str 偏移异常)")
+    return types_base
+
+
+def _resolve_keepalive(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """cache-keepalive 组: 把原生 keepalive 遥测暴露到 types.StatusLineData.CacheKeepalive。
+
+    input=PE 字节 + 符号表; output=[(站点配置, 文件偏移, 补丁字节)];
+    预期=stock 与已补丁二进制都能定位(幂等), 结构不符时报错而不是猜。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    need = ("keepAlivePings", "scheduleNextPingLocked", "keepAlivesPing",
+            "keepAlivesStopLocked", "BuildStatusLineData", "trimLastBlock", "osGetenv")
+    missing = [n for n in need if n not in funcs]
+    if missing:
+        raise PatchError(f"cache-keepalive 缺少符号: {missing}")
+
+    types_base = _go_types_base(data, secs, funcs)
+    _, sl_size, sl_ptrb, sl_fields = _go_struct_type(data, secs, b"*types.StatusLineData", types_base)
+    _ka_desc, _ka_size, _, ka_fields = _go_struct_type(data, secs, b"*modelapiccpa.keepAlive", types_base)
+    ka_map = {nm: off for _, nm, _, off, _ in ka_fields}
+    for nm in (b"refreshedAt", b"pingsSent", b"pingsLeft"):
+        if nm not in ka_map:
+            raise PatchError(f"modelapiccpa.keepAlive 缺字段 {nm!r}: {[n.decode() for n in ka_map]}")
+    ref_off, sent_off, left_off = ka_map[b"refreshedAt"], ka_map[b"pingsSent"], ka_map[b"pingsLeft"]
+    sl_by_name = {nm: (ty, off) for _, nm, ty, off, _ in sl_fields}
+    if b"SessionID" not in sl_by_name or b"TerminalWidth" not in sl_by_name:
+        raise PatchError("types.StatusLineData 缺 SessionID 或 TerminalWidth")
+    session_id_off = sl_by_name[b"SessionID"][1]
+    int_type_va = sl_by_name[b"TerminalWidth"][0]
+    last_slot, last_nm, last_ty_va, keepalive_field_off, last_name_va = sl_fields[-1]
+    if last_nm not in (b"statusLineDataInternal", b"CacheKeepalive"):
+        raise PatchError(f"StatusLineData 尾部槽位名字异常: {last_nm!r}")
+    if keepalive_field_off < sl_ptrb or keepalive_field_off + 8 > sl_size:
+        raise PatchError(
+            f"StatusLineData 尾部槽位不可用: off={hex(keepalive_field_off)} ptrb={hex(sl_ptrb)} size={hex(sl_size)}"
+        )
+    if sent_off % 8 or left_off % 8:
+        raise PatchError(f"keepAlive 字段未对齐: sent={hex(sent_off)} left={hex(left_off)}")
+
+    tlb_lo, tlb_hi = funcs["trimLastBlock"]
+    cave_base_rva = pe_backend.file_off_to_rva(secs, tlb_lo)
+    kp_lo, kp_hi = funcs["keepAlivePings"]
+    kp_body_fo = kp_lo + _KP_BODY_OFF
+    kp_done_rva = pe_backend.file_off_to_rva(secs, kp_lo + _KP_DONE_OFF)
+    osgetenv_rva = pe_backend.file_off_to_rva(secs, funcs["osGetenv"][0])
+
+    blk = _X64Block(cave_base_rva)
+
+    # 1) 共享写者入口: 输入 ecx=state r11=续点; 参数自取(rsi/rdx=轨迹 rdi=*keepAlive)。
+    #    保存/恢复寄存器的 push10/pop10 也放在这里(6 个桩共用), 省下 cave 空间。
+    blk.label("writer")
+    blk.raw(_X64Block._PUSH10)
+    blk.raw(b"\x44\x89\xc9")                       # mov ecx,r9d(状态由桩经 r9d 传来)
+    blk.raw(b"\x48\x8b\x75\x18")                   # mov rsi,[rbp+0x18](轨迹 ptr)
+    blk.raw(b"\x48\x8b\x55\x20")                   # mov rdx,[rbp+0x20](轨迹 len)
+    blk.raw(b"\x85\xc9")                           # test ecx,ecx
+    blk.jcc("e", "w_zentry")
+    blk.raw(b"\x48\x8b\x7d\x28")                   # mov rdi,[rbp+0x28](entry *keepAlive)
+    blk.jmp("w_body")
+    blk.label("w_zentry")
+    blk.raw(b"\x31\xff")                           # xor edi,edi(清态没有 entry 参数)
+    blk.label("w_body")
+    blk.raw(b"\x48\x85\xd2")                       # test rdx,rdx
+    blk.jcc("e", "w_ret")
+    blk.raw(b"\xb8\xc5\x9d\x1c\x81")               # mov eax,0x811c9dc5
+    blk.raw(b"\x41\xb8\x93\x01\x00\x01")           # mov r8d,0x01000193
+    blk.label("w_loop")
+    blk.raw(b"\x44\x0f\xb6\x0e")                   # movzx r9d,[rsi]
+    blk.raw(b"\x48\xff\xc6")                       # inc rsi
+    blk.raw(b"\x44\x31\xc8")                       # xor eax,r9d
+    blk.raw(b"\x41\x0f\xaf\xc0")                   # imul eax,r8d
+    blk.raw(b"\x48\xff\xca")                       # dec rdx
+    blk.jcc("ne", "w_loop")
+    blk.raw(b"\x85\xc0")                           # test eax,eax
+    blk.jcc("ne", "w_h")
+    blk.raw(b"\xb8\x01\x00\x00\x00")               # mov eax,1(0 哈希换成 1, 与上游一致)
+    blk.label("w_h")
+    blk.lea(10, KEEPALIVE_G_HASH_RVA)              # lea r10,[rip+g_hash]
+    blk.raw(b"\x85\xc9")                           # test ecx,ecx
+    blk.jcc("e", "w_clear")
+    blk.raw(b"\x48\x85\xff")                       # test rdi,rdi
+    blk.jcc("e", "w_ret")
+    blk.raw(b"\x48\x8b\x5f" + bytes([sent_off]))   # mov rbx,[rdi+sent_off]
+    blk.raw(b"\x48\x85\xdb")                       # test rbx,rbx
+    blk.jcc("ne", "w_verify")
+    blk.raw(b"\x41\x89\x02")                       # mov [r10],eax(新一轮认领 lo32)
+    blk.jmp("w_pack")
+    blk.label("w_verify")
+    blk.raw(b"\x41\x3b\x02")                       # cmp eax,[r10]
+    blk.jcc("ne", "w_ret")                         # 旧会话的迟到 ping -> 忽略
+    blk.label("w_pack")
+    blk.raw(b"\x48\x8b\x47" + bytes([ref_off]))    # mov rax,[rdi+ref_off](wall)
+    blk.raw(b"\x4c\x8b\x47" + bytes([ref_off + 8]))# mov r8,[rdi+ref_off+8](ext)
+    blk.raw(b"\x48\x0f\xba\xe0\x3f")               # bt rax,63(单调时钟标记)
+    blk.jcc("nc", "w_nomono")
+    blk.raw(b"\x48\xc1\xe8\x1e")                   # shr rax,30
+    blk.raw(b"\x48\xc1\xe0\x1f")                   # shl rax,31
+    blk.raw(b"\x48\xc1\xe8\x1f")                   # shr rax,31 (取低 33 位)
+    blk.raw(b"\x49\xb9" + struct.pack("<Q", _GO_WALL_TO_INTERNAL))  # mov r9,wallToInternal
+    blk.raw(b"\x4c\x01\xc8")                       # add rax,r9
+    blk.raw(b"\x4c\x01\xc0")                       # add rax,r8
+    blk.jmp("w_ts")
+    blk.label("w_nomono")
+    blk.raw(b"\x4c\x89\xc0")                       # mov rax,r8(无单调标记 -> 直接用 ext)
+    blk.label("w_ts")
+    blk.raw(b"\x49\xb9" + struct.pack("<Q", _GO_UNIX_TO_INTERNAL))  # mov r9,unixToInternal
+    blk.raw(b"\x4c\x29\xc8")                       # sub rax,r9
+    blk.raw(b"\x45\x31\xc0")                       # xor r8d,r8d
+    blk.raw(b"\x48\x85\xc0")                       # test rax,rax
+    blk.raw(b"\x49\x0f\x48\xc0")                   # cmovs rax,r8(负值夹到 0)
+    blk.raw(b"\x48\xc1\xe0\x1e")                   # shl rax,30
+    blk.raw(b"\x48\xc1\xe8\x1e")                   # shr rax,30 (34 位)
+    for delta in (sent_off, left_off):
+        shl = 34 if delta == sent_off else 42
+        blk.raw(b"\x48\x8b\x5f" + bytes([delta]))  # mov rbx,[rdi+field]
+        blk.raw(b"\x45\x31\xc0")                   # xor r8d,r8d
+        blk.raw(b"\x48\x85\xdb")                   # test rbx,rbx
+        blk.raw(b"\x49\x0f\x48\xd8")               # cmovs rbx,r8
+        blk.raw(b"\x41\xb9\xff\x00\x00\x00")       # mov r9d,255
+        blk.raw(b"\x48\x81\xfb\xff\x00\x00\x00")   # cmp rbx,255
+        blk.raw(b"\x49\x0f\x47\xd9")               # cmova rbx,r9
+        blk.raw(b"\x48\xc1\xe3" + bytes([shl]))    # shl rbx,34/42
+        blk.raw(b"\x48\x09\xd8")                   # or rax,rbx
+    blk.raw(b"\x89\xcb")                           # mov ebx,ecx
+    blk.raw(b"\x83\xe3\x03")                       # and ebx,3
+    blk.raw(b"\x48\xc1\xe3\x32")                   # shl rbx,50
+    blk.raw(b"\x48\x09\xd8")                       # or rax,rbx
+    blk.raw(b"\x49\x89\x42\x08")                   # mov [r10+8],rax
+    blk.jmp("w_ret")
+    blk.label("w_clear")
+    blk.raw(b"\x41\x3b\x02")                       # cmp eax,[r10](只清自己那条轨迹)
+    blk.jcc("ne", "w_ret")
+    blk.raw(b"\x49\xc7\x42\x08\x00\x00\x00\x00")   # mov qword [r10+8],0
+    blk.label("w_ret")
+    blk.raw(_X64Block._POP10)
+    blk.jmp_r11()
+
+    # 2) StatusLineData 读侧: 输入 rax=*StatusLineData(须保持不变) r11=续点。
+    #    首次见到非空 SessionID 就认领 hi32 且不清 Turn 1 遥测;/new、/resume 切会话才清。
+    blk.label("sl_read")
+    blk.raw(b"\x48\x85\xc0")                       # test rax,rax
+    blk.jcc("e", "sl_ret")
+    blk.raw(b"\x48\x8b\x70" + bytes([session_id_off]))      # mov rsi,[rax+SessionID]
+    blk.raw(b"\x48\x8b\x50" + bytes([session_id_off + 8]))  # mov rdx,[rax+SessionID+8]
+    blk.raw(b"\x48\x85\xd2")                       # test rdx,rdx
+    blk.jcc("e", "sl_ret")
+    blk.raw(b"\xbb\xc5\x9d\x1c\x81")               # mov ebx,0x811c9dc5
+    blk.raw(b"\x41\xb8\x93\x01\x00\x01")           # mov r8d,0x01000193
+    blk.label("sl_loop")
+    blk.raw(b"\x44\x0f\xb6\x0e")                   # movzx r9d,[rsi]
+    blk.raw(b"\x48\xff\xc6")                       # inc rsi
+    blk.raw(b"\x44\x31\xcb")                       # xor ebx,r9d
+    blk.raw(b"\x41\x0f\xaf\xd8")                   # imul ebx,r8d
+    blk.raw(b"\x48\xff\xca")                       # dec rdx
+    blk.jcc("ne", "sl_loop")
+    blk.raw(b"\x85\xdb")                           # test ebx,ebx
+    blk.jcc("ne", "sl_h")
+    blk.raw(b"\xbb\x01\x00\x00\x00")               # mov ebx,1
+    blk.label("sl_h")
+    blk.lea(10, KEEPALIVE_G_HASH_RVA)
+    blk.raw(b"\x41\x8b\x4a\x04")                   # mov ecx,[r10+4]
+    blk.raw(b"\x85\xc9")                           # test ecx,ecx
+    blk.jcc("e", "sl_claim")
+    blk.raw(b"\x39\xd9")                           # cmp ecx,ebx
+    blk.jcc("e", "sl_match")
+    blk.raw(b"\x41\x89\x5a\x04")                   # mov [r10+4],ebx(换会话)
+    blk.raw(b"\x41\xc7\x02\x00\x00\x00\x00")       # mov dword [r10],0
+    blk.raw(b"\x49\xc7\x42\x08\x00\x00\x00\x00")   # mov qword [r10+8],0
+    blk.jmp("sl_ret")
+    blk.label("sl_claim")
+    blk.raw(b"\x41\x89\x5a\x04")                   # mov [r10+4],ebx(认领但不抢遥测)
+    blk.label("sl_match")
+    blk.raw(b"\x4d\x8b\x42\x08")                   # mov r8,[r10+8]
+    blk.raw(b"\x4c\x89\x80" + struct.pack("<I", keepalive_field_off))  # mov [rax+0x148],r8
+    blk.label("sl_ret")
+    blk.jmp_r11()
+
+    # 3) AGY_CACHE_MAX_TOUCHES 解析: 默认 4 / 一位数字 / 两位数字, 非数字=0(禁用)。
+    blk.label("parse")
+    blk.raw(b"\xba\x04\x00\x00\x00")               # mov edx,4
+    blk.raw(b"\x48\x85\xdb")                       # test rbx,rbx
+    blk.jcc("e", "p_done")
+    blk.raw(b"\x0f\xb6\x08")                       # movzx ecx,[rax]
+    blk.raw(b"\x31\xd2")                           # xor edx,edx
+    blk.raw(b"\x83\xe9\x30")                       # sub ecx,0x30
+    blk.raw(b"\x83\xf9\x09")                       # cmp ecx,9
+    blk.jcc("a", "p_done")
+    blk.raw(b"\x89\xca")                           # mov edx,ecx
+    blk.raw(b"\x48\x83\xfb\x01")                   # cmp rbx,1
+    blk.jcc("e", "p_done")
+    blk.raw(b"\x0f\xb6\x48\x01")                   # movzx ecx,[rax+1]
+    blk.raw(b"\x83\xe9\x30")                       # sub ecx,0x30
+    blk.raw(b"\x83\xf9\x09")                       # cmp ecx,9
+    blk.jcc("a", "p_done")
+    blk.raw(b"\x6b\xd2\x0a")                       # imul edx,edx,10
+    blk.raw(b"\x01\xca")                           # add edx,ecx
+    blk.label("p_done")
+    blk.jmp(kp_done_rva)
+
+    # 4) 六个写者 hook 桩: 只装 state(经 r9d, 不能用 ecx —— 桩在 push10 之前执行,
+    #    ecx 在被 hook 函数里可能正持有重放指令要用的指针, 例如 scheduleNextPingLocked
+    #    的 `mov [rcx+0x58],rax`) + 续点; 保存寄存器与取参数都在共享写者里。
+    for sid, sym, delta, stock_hex, state, replay_hex, resume, _saves in _HOOKS:
+        blk.label(sid)
+        blk.lea(11, sid + "_cont")                 # lea r11,[rip+续点]
+        blk.raw(b"\x41\xb9" + struct.pack("<I", state))  # mov r9d,state
+        blk.jmp("writer")
+        blk.label(sid + "_cont")
+        blk.raw(bytes.fromhex(replay_hex))
+        blk.jmp(pe_backend.file_off_to_rva(secs, funcs[sym][0] + resume))
+
+    # 5) BuildStatusLineData 收尾 hook: 重放 mov rax,rcx 后走读侧, 再 leave;ret。
+    #    只需保持 rax(返回值) —— 读侧全程不碰 rax, 其余寄存器都是调用者保存的, 函数即将返回。
+    bsl_lo = funcs["BuildStatusLineData"][0]
+    bsl_fo = bsl_lo + _BSL_HOOK_DELTA
+    blk.label("bsl_hook")
+    blk.raw(b"\x48\x89\xc8")                       # mov rax,rcx(重放)
+    blk.lea(11, "bsl_cont")
+    blk.jmp("sl_read")
+    blk.label("bsl_cont")
+    blk.raw(b"\xc9\xc3")                           # leave; ret
+
+    # 6) 只读常量: 环境变量名 + 注入的 abi.Name 记录。
+    blk.label("env_name")
+    blk.raw(_ENV_NAME)
+    blk.raw(b"\x00" * ((4 - len(_ENV_NAME) % 4) % 4))
+    blk.label("abi_name")
+    blk.raw(bytes([0x03, len(_FIELD_NAME)]) + _FIELD_NAME + bytes([len(_FIELD_TAG)]) + _FIELD_TAG)
+    blk.raw(b"\x00" * ((4 - (len(_FIELD_NAME) + len(_FIELD_TAG) + 2) % 4) % 4))
+
+    env_rva = blk.rva("env_name")
+    parse_rva = blk.rva("parse")
+    abi_name_va = _IMAGE_BASE + blk.rva("abi_name")
+    cave = blk.build()
+    if len(cave) > tlb_hi - tlb_lo:
+        raise PatchError(f"keepalive cave 需要 {len(cave)}B, trimLastBlock 只有 {tlb_hi - tlb_lo}B")
+
+    # 7) keepAlivePings 函数体: 保留 stock 序言, 在 stock call PC(+0x3a) 处调用 os.Getenv,
+    #    然后跳到 cave 里的解析器。call PC 落回原位是刻意的: 返回 PC(+0x3f) 的栈映射就是
+    #    stock 那个 call 的映射, GC 扫帧不会错位。解析完回 +0x44 走 mov eax,edx; leave; ret。
+    kpb = _X64Block(pe_backend.file_off_to_rva(secs, kp_body_fo))
+    kpb.lea(0, env_rva)                            # lea rax,[rip+AGY_CACHE_MAX_TOUCHES]
+    kpb.raw(b"\xbb" + struct.pack("<I", len(_ENV_NAME)))  # mov ebx,len
+    pad = _KP_CALL_OFF - len(kpb.buf)
+    if pad < 0:
+        raise PatchError(f"keepAlivePings 前置指令过长, 无法对齐 stock call PC: {pad}")
+    kpb.raw(b"\x90" * pad)
+    kpb.call(osgetenv_rva)                         # call os.Getenv(与 stock 同 PC)
+    kpb.jmp(parse_rva)                             # jmp cave 解析器
+    kpb.raw(b"\x89\xd0")                           # mov eax,edx(解析结果)
+    kpb.raw(b"\xc9\xc3")                           # leave; ret
+    body = kpb.build()
+    if len(body) > _KP_BODY_LEN:
+        raise PatchError(f"keepAlivePings 新函数体 {len(body)}B 超过窗口 {_KP_BODY_LEN}B")
+    body += b"\x90" * (_KP_BODY_LEN - len(body))
+
+    sites: list[tuple[dict, int, bytes]] = []
+
+    def _mk(sid: str, note: str, off: int, stock: bytes, patched: bytes) -> None:
+        cur = bytes(data[off : off + len(patched)])
+        if len(stock) != len(patched):
+            raise PatchError(f"[{sid}] stock/patched 长度不一致")
+        if cur != stock and cur != patched:
+            raise PatchError(
+                f"[{sid}] 字节漂移@{hex(off)}: 期望 {stock.hex()} 或已补丁 {patched.hex()}, 实际 {cur.hex()}"
+            )
+        sites.append(({"id": sid, "domain": "cache-keepalive", "note": note}, off, patched))
+
+    # 8) cave 本体: trimLastBlock 的唯一 caller 已被 NOP, 整个函数体可当 helper 与常量区。
+    cur = bytes(data[tlb_lo : tlb_lo + len(cave)])
+    if cur != cave:
+        if bytes(data[tlb_lo : tlb_lo + 4]) != bytes.fromhex("493b6610"):
+            raise PatchError(f"trimLastBlock 序言漂移@{hex(tlb_lo)}: {data[tlb_lo:tlb_lo+4].hex()}")
+        sites.append((
+            {"id": "keepalive_cave", "domain": "cache-keepalive",
+             "note": "modelapiccpa.trimLastBlock -> keepalive 遥测写者/读侧/解析器与 CacheKeepalive abi.Name"},
+            tlb_lo, cave,
+        ))
+
+    _mk("keepalive_pings_env",
+        "modelapiccpa.keepAlivePings -> 读 AGY_CACHE_MAX_TOUCHES(默认 4, 0 禁用)",
+        kp_body_fo, bytes.fromhex(
+            "4885c0742748895c24304889442428488b50504889d8488d1d8d570101b91e000000ffd2"
+            "0f1f400084c0750431c0c9c3488b542428488b5230488b442430488d1dc8380301b92100"
+            "0000ffd2c9c3"),
+        body)
+
+    # 9) StatusLineData 尾部槽位 -> CacheKeepalive(替换 StructField 的 Name/Typ 指针)。
+    orig_sf = struct.pack("<QQ", last_name_va, last_ty_va)
+    patched_sf = struct.pack("<QQ", abi_name_va, int_type_va)
+    _mk("keepalive_field_inject",
+        'types.StatusLineData -> 尾部槽位映射为 CacheKeepalive `json:"cache_keepalive,omitempty"`',
+        last_slot, orig_sf, patched_sf)
+
+    # 10) 六个写者 hook + BuildStatusLineData 收尾 hook(全部 5B/8B 等长, 重放后回跳)。
+    for sid, sym, delta, stock_hex, state, replay_hex, resume, _saves in _HOOKS:
+        stock = bytes.fromhex(stock_hex)
+        patched = x64codec.jmp_rel32(pe_backend.file_off_to_rva(secs, funcs[sym][0] + delta), blk.rva(sid))
+        patched += b"\x90" * (len(stock) - len(patched))
+        _mk(sid, f"{sym} -> 发布 keepalive 遥测(state={state})", funcs[sym][0] + delta, stock, patched)
+
+    bsl_stock = bytes.fromhex(_BSL_HOOK_STOCK)
+    bsl_patch = x64codec.jmp_rel32(pe_backend.file_off_to_rva(secs, bsl_fo), blk.rva("bsl_hook"))
+    _mk("keepalive_bsl_hook",
+        "store.BuildStatusLineData -> 从进程内遥测填充 StatusLineData.CacheKeepalive",
+        bsl_fo, bsl_stock, bsl_patch)
+
+    # 11) 尾部槽位在 stock 里是零大小空结构(恒为零), 但 BuildStatusLineData 有一处把它当指针解引用。
+    #     把该唯一读取点固定为 nil => 与 stock 行为完全一致, 槽位才真正空闲可承载打包值。
+    _mk("keepalive_field_consumer_nil",
+        "store.BuildStatusLineData -> 尾部槽位的指针式读取固定为 nil(等价 stock 的空值语义)",
+        bsl_lo + _BSL_FIELD_READ_DELTA, bytes.fromhex(_BSL_FIELD_READ_STOCK),
+        bytes.fromhex("31ff9090909090"))
+
+    return sites
+
+
 def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
     """定位并验证所有站点。input=PE 字节; output=[(站点配置, 文件偏移, 补丁字节)]; 预期=失败快速报错。"""
     funcs = pe_backend.locate_target_functions_pe(data)
@@ -1279,6 +1805,8 @@ def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
             resolved.extend(_resolve_site58(data, funcs))
         elif strategy == "site54_fold":
             resolved.extend(_resolve_site54(data, funcs))
+        elif strategy == "keepalive_telemetry":
+            resolved.extend(_resolve_keepalive(data, funcs))
         elif strategy == "write_abs":
             # 绝对文件偏移写入(用于 .text cave leaf/跳转注入, 无稳定锚点):
             # offset=绝对fo, original=应用前字节(默认全零填充=full CC), patched=目标字节。
