@@ -183,15 +183,9 @@ if [[ -z "$THEME_MODE" ]]; then
   if [[ "$CACHED_TS" == <-> ]] && (( NOW_SEC - CACHED_TS < 5 )) && [[ -n "$CACHED_MODE" ]]; then
     THEME_MODE="$CACHED_MODE"
   else
-    # Windows: no macOS `defaults`; COLORFGBG handled above, else probe Windows registry for dark mode.
-    if command -v /usr/bin/defaults >/dev/null 2>&1; then
-      if /usr/bin/defaults read -g AppleInterfaceStyle >/dev/null 2>&1; then
-        THEME_MODE="dark"
-      else
-        THEME_MODE="light"
-      fi
-    elif command -v reg.exe >/dev/null 2>&1; then
-      # AppsUseLightTheme: 0x0 = dark, 0x1 = light
+    # Windows: COLORFGBG 已在上面处理, 其余用注册表 AppsUseLightTheme 判明暗(0x0=dark, 0x1=light)。
+    # 上游的 `defaults read -g AppleInterfaceStyle` 分支在 Windows 上永远走不到, 已删除。
+    if command -v reg.exe >/dev/null 2>&1; then
       local _light
       _light=$(reg.exe query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize" /v AppsUseLightTheme 2>/dev/null | grep -oE "0x[0-9a-fA-F]+" | tail -1)
       THEME_MODE="dark"
