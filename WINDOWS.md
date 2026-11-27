@@ -104,6 +104,24 @@ python prompt_templates_win.py revert --binary <path\to\agy.exe>
 
 apply 时会生成 `<exe>.tplbak` 整文件备份，revert 从它恢复（字节完全一致）。
 
+## 4b. 验证工具与证据边界（重要）
+
+原作者仓库自带全套验证工具，Windows 版照搬（均用本地 mock server，**不消耗 API 额度**）：
+
+| 工具 | 验证什么 | 实测结果 |
+| :--- | :--- | :--- |
+| `patch_agy_win.py --probe` | 站点锚点唯一、字节匹配、幂等 | 70/70 |
+| `sites_diff_win.py <stock> <patched>` | 同版本 stock/patched 只改补丁字节、周边零漂移 | 70 站点 0 漂移 |
+| `probe_agy_win.py <stock> <patched> <dir>` | TUI 屏幕快照 diff（本地 mock Gemini + pywinpty） | 实测可见差异：`> hello` 的 `───` 横线与空输入框行消失（`render_user_prompt_no_rule_25` + sticky header 单行），`▸ Thought` 行两侧一致 |
+| `wire_agy_win.py <stock> <patched>` | `--print` 请求体 diff（本地 recorder） | 规范化后 system prompt 长度相同，差异仅运行噪音（临时目录/UUID） |
+
+**证据边界（如实标注）**：
+- 机械层（probe/sites_diff）：只证明"改到了指定字节且未误伤周边"，**不等于语义正确**
+- TUI 快照 diff：行为层证据，覆盖 TUI 可见站点（用户提示横线、sticky header、CoT 头等）
+- wire diff：简单的 `say hi` 场景**看不到后端类站点**（#7b/#7d 的 token 上限）效果——那些代码路径需专门触发场景；不要把"无差异"误读为"补丁无效"或"补丁有效"
+
+依赖：Windows 版验证工具用 `pywinpty`（仅 `probe_agy_win.py` 需要）；`capture_prompt_win.py` 是原作者 `capture_prompt.py` 的同盘符适配副本，上游原文件零改动。
+
 ## 5. MCP consult_gemini
 
 `consult_gemini/_compat.py` 已处理平台差异：Unix socket → TCP loopback、`fcntl` → `msvcrt`、
