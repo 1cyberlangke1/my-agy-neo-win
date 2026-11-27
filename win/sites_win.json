@@ -488,6 +488,18 @@
       "note": "#54f 折叠 snippet 与 header 之间的 `\\n` 长度 1->0, 由两行变一行"
     },
     {
+      "id": "command_elbow_48a_reply_style",
+      "symbol": "renderCommandOutput",
+      "strategy": "replace_bytes",
+      "func_off": "0xafa",
+      "original": "488d9424501c0100",
+      "patched": "488d942460210100",
+      "verify_after": "bb0a000000",
+      "verify_after_off": 8,
+      "domain": "command-elbow",
+      "note": "#48a render.renderCommandOutput -> 肘部改用回复样式 Styles[+0x510](stock 借 Styles[0], 自 #21 后有用户条背景变灰块); x64 里把肘部 Style 拷贝源 lea rdx,[rsp+0x11c50] 改成 [rsp+0x12160](=+0x510)"
+    },
+    {
       "id": "command_elbow_48b_reply_style",
       "symbol": "renderStyledLines",
       "strategy": "replace_bytes",
