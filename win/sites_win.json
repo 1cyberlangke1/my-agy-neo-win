@@ -587,6 +587,18 @@
       "strategy": "site51_stub",
       "domain": "cot-rendering",
       "note": "Site #51a-c: textDrip.flush 的两个\"没有下一步\"出口改成先问 cutAtRuneBoundary 的结果 —— 0(还没有答案) 就走 partial 路径把想了一半的步骤交给对话, 否则照旧返回; 不新增 call, GC 栈映射不变"
+    },
+    {
+      "id": "running_light_short_swing_49l",
+      "symbol": "runningLightWindow",
+      "strategy": "replace_bytes",
+      "func_off": "0x20",
+      "original": "4885c974444889d84889d34883f9ff750748f7d831d2eb08489948f7f90f1f004885f60f84900000004883feff750748f7d831d2eb05489948f7fe4829da488d42fdb9010000005dc331c089c331c95dc3",
+      "patched": "4889cfe94900000090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090",
+      "verify_after": "4885ff7456",
+      "verify_after_off": 81,
+      "domain": "tui-styles",
+      "note": "Site #49l: 短文本的跑马灯也来回摆。stock 短路径把 (now/step) % (n+w+6) 单向绕一圈; 让它在进长路径之前把 longStep 换成 step(`mov rdi,rcx; jmp +0x71`), 复用它已有的三角波(P=2(n+w+5), p=t%P, min(p,P-p)), 与上游把两条分支并到同一个尾巴等价"
     }
   ]
 }
