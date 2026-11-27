@@ -10,7 +10,7 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 | :--- | :--- | :--- |
 | 二进制补丁器 | `patch_agy_win.py` + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ 可用，`--probe/--apply/--revert` |
 | 运行时脚本 `title.sh` / `statusline.sh` | **原版脚本 + zsh/jq/git**（不重写） | ✅ 实测原样运行 |
-| 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要 | ⏳ 按需 |
+| 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要；已加 Windows 二进制路径 fallback | ✅ 可用 |
 | MCP `consult_gemini` | TCP loopback 适配（`consult_gemini/_compat.py`） | ✅ 已适配 |
 
 ## 2. 前置依赖安装（关键）
@@ -65,6 +65,17 @@ agy 从 `~/.gemini/antigravity-cli/settings.json` 读 `statusLine.command` / `ti
 把仓库里的 `statusline.sh` / `title.sh` / `agy-neo.conf` 复制到 `~/.gemini/antigravity-cli/`。
 （上游 `patch_agy.py --apply` 会在 Unix 上自动做这件事；Windows 用上面的补丁器二进制流程后，
 按本节手动同步脚本即可。）
+
+VS Code 扩展若 spawn `~/.gemini/bin/agy`，还需把 `hub-wrapper.sh` 装到该路径。Windows 上
+扩展固定 spawn 的是 `.exe`，可放一个同目录的 `agy.cmd` shim 转调：
+
+```bat
+@echo off
+"C:\msys64\usr\bin\zsh.exe" -c "~/.gemini/bin/hub-wrapper.sh %*"
+```
+
+`hub-wrapper.sh` 已加 Windows fallback（二进制在 `%LOCALAPPDATA%\agy\bin\agy.exe`），
+原样运行即可完成网关路由与策略导出。
 
 ## 4. 二进制补丁
 
