@@ -44,6 +44,14 @@ DEFAULT_BINARY = pathlib.Path(r"C:\Users\35317\AppData\Local\agy\bin\agy.exe")
 BACKUP_SUFFIX = ".win.orig"
 # PE 首选 ImageBase; ASLR 会改变运行时基址, 但镜像内 RIP 相对偏移不变, 故编码时用首选基址即可。
 _IMAGE_BASE = 0x140000000
+# 各 resolver 在 stock 上分配给自己的可执行空洞区间(文件偏移)。动态分配(cave)必须避开,
+# 因为 resolve_sites 只读不写: 前面站点的字节此时还没落盘, 空洞看着仍然是空的。
+_CAVE_RESERVED = (
+    (0xD5EF918, 0xD5EF958),   # #34 预留 64B(极性 cave + 重定向)
+    (0xD5EF958, 0xD5EF97B),   # #7b MaxTokenLimit 清零 cave(35B)
+    (0xD5EF980, 0xD5EF9A9),   # #24 整宽背景条 cave(37B + 4B 标记)
+    (0xD5EF9F0, 0xD5EFA00),   # #22 暗淡 chevron 字符串(google_i 尾 16B)
+)
 
 
 class PatchError(RuntimeError):
@@ -2117,6 +2125,134 @@ def _resolve_site49k(data: bytes, funcs: dict[str, tuple[int, int]],
     ]
 
 
+def _find_fn_padding(data: bytes, end_fo: int, need: int, back: int = 0x100) -> int:
+    """函数末尾那串 INT3 对齐填充里, 取最后一段 >= need 的起始偏移。
+
+    input=PE 字节/函数末尾(下一个函数入口)/需要的字节数; output=文件偏移;
+    预期=Go 在函数之间用 0xCC 对齐填充, 这段永远不会被执行到 => 可放桩;
+    移植里所有 google_i/malloc_h 空洞已被 #34/#7b/#24/#22/#58/#54 占满, 这里是最省事的落点。
+    """
+    lo, hi = max(0, end_fo - back), end_fo
+    runs: list[tuple[int, int]] = []
+    i = lo
+    while i < hi:
+        if data[i] == 0xCC:
+            j = i
+            while j < hi and data[j] == 0xCC:
+                j += 1
+            if j - i >= need:
+                runs.append((i, j - i))
+            i = j
+        else:
+            i += 1
+    if not runs:
+        raise PatchError(f"函数末尾没有 >= {need}B 的 INT3 填充 @ {hex(end_fo)}")
+    return runs[-1][0]
+
+
+def _resolve_site51(data: bytes, funcs: dict[str, tuple[int, int]],
+                    cfg: dict) -> list[tuple[dict, int, bytes]]:
+    """#51a-c: 没有下一步时, 若答案仍是空的, 就走"部分交付"那条路(把想了一半的步骤交出去)。
+
+    input=PE 字节 + 符号表 + 站点 params; output=[(cave 桩, fo, 10B), (分支1, fo, 6B), (分支2, fo, 6B)];
+    预期=stock 与已补丁二进制都能定位(幂等), 结构不符时报错。
+
+    等价依据(上游 ARM64):
+      `b.le exit` 与 `cbz x4, exit`(两处"没有下一步") 改成跳到同一个桩, 桩里
+      `cbz x0, partial`(x0 = cutAtRuneBoundary 的结果, 0 = 还没有答案) 再 `b exit`。
+      x64 里同两处是 `jle exit` / `je exit`, rax 就是 cut; 桩 = `test rax,rax;
+      je partial; jmp exit`。call 一个都不新增, GC 栈映射不变。
+
+    定位:
+      cut 调用点之后的分支里, "目标相同的那两条"就是这两个出口(stock 指向 exit,
+      已补丁后指向桩); stock 形态下它们之前那条跳到别处的分支 = partial。
+    """
+    from capstone.x86 import X86_OP_IMM
+
+    for nm in ("dripFlush", "cutAtRuneBoundary"):
+        if nm not in funcs:
+            raise PatchError(f"[{cfg['id']}] 缺少符号 {nm}")
+    secs = pe_backend.parse_pe_sections(data)
+    fl0, fl1 = funcs["dripFlush"]
+
+    cuts = _calls_to(data, fl0, fl1, funcs["cutAtRuneBoundary"][0])
+    if len(cuts) != 1:
+        raise PatchError(f"[{cfg['id']}] textDrip.flush 里 cutAtRuneBoundary 调用 {len(cuts)} 处(期望1)")
+    cut_call = cuts[0]
+
+    def target_of(ins) -> int | None:
+        if not ins.operands or ins.operands[0].type != X86_OP_IMM:
+            return None
+        return pe_backend.rva_to_file_off(secs, ins.operands[0].imm - _IMAGE_BASE)
+
+    window = _disasm_at(data, cut_call + 5, min(fl1, cut_call + 5 + 0x80))
+    branches = [(fo, ins, target_of(ins)) for fo, ins in window
+                if ins.mnemonic.startswith("j") and ins.operands
+                and ins.operands[0].type == X86_OP_IMM]
+    groups: dict[int, list[tuple[int, object]]] = {}
+    for fo, ins, tgt in branches:
+        if tgt is not None:
+            groups.setdefault(tgt, []).append((fo, ins))
+    pair = None
+    for lst in groups.values():
+        if len(lst) != 2:
+            continue
+        names = {ins.mnemonic for _, ins in lst}
+        if names == {"jle", "je"} or names == {"jmp"}:      # stock: jle/je; 已补丁: 两条 jmp 到桩
+            pair = sorted(lst)
+            break
+    if pair is None:
+        raise PatchError(f"[{cfg['id']}] 找不到两条同目标的出口分支(jle/je)")
+    for fo, ins in pair:
+        if ins.mnemonic != "jmp" and ins.size != 6:      # stock 是 0f 8x rel32; 已补丁是 e9 rel32(5B)
+            raise PatchError(f"[{cfg['id']}] 出口分支不是 6 字节的相对跳转@{hex(fo)}")
+
+    if pair[0][1].mnemonic == "jmp":
+        # 已补丁: 两条都变成 jmp 桩, 桩自身是权威(自描述)
+        stub_fo = pe_backend.rva_to_file_off(secs, pair[0][1].operands[0].imm - _IMAGE_BASE)
+        stub = _disasm_at(data, stub_fo, stub_fo + 0x20)
+        if len(stub) < 3 or stub[0][1].mnemonic != "test" or stub[1][1].mnemonic != "je" \
+                or stub[2][1].mnemonic != "jmp":
+            raise PatchError(f"[{cfg['id']}] 桩形状不符@{hex(stub_fo)}")
+        partial_fo = target_of(stub[1][1])
+        exit_fo = target_of(stub[2][1])
+    else:
+        exit_fo = target_of(pair[0][1])
+        partial_fo = None
+        for fo, ins, tgt in branches:
+            if fo < pair[0][0] and tgt != exit_fo and ins.mnemonic == "jl":
+                partial_fo = tgt
+                break
+        if partial_fo is None:
+            raise PatchError(f"[{cfg['id']}] 找不到『还有更多要滴』那条分支")
+        stub_fo = _find_fn_padding(data, fl1, 14)
+    if partial_fo is None or exit_fo is None:
+        raise PatchError(f"[{cfg['id']}] partial/exit 目标不可解析")
+
+    # 桩离 site 跨段(google_i/malloc_h 与 .text 的 raw↔va 差值不同) => 位移必须在 RVA 空间算。
+    stub_rva = pe_backend.file_off_to_rva(secs, stub_fo)
+    partial_rva = pe_backend.file_off_to_rva(secs, partial_fo)
+    exit_rva = pe_backend.file_off_to_rva(secs, exit_fo)
+    je_rel = partial_rva - (stub_rva + 9)
+    jmp_rel = exit_rva - (stub_rva + 14)
+    stub_patch = (b"\x48\x85\xc0"                       # test rax,rax (cut == 0 ?)
+                  + b"\x0f\x84" + struct.pack("<i", je_rel)   # je partial
+                  + b"\xe9" + struct.pack("<i", jmp_rel))     # jmp exit
+    cur = bytes(data[stub_fo : stub_fo + len(stub_patch)])
+    if cur != stub_patch and cur != b"\xcc" * len(stub_patch):
+        raise PatchError(f"[{cfg['id']}] 桩位置被占用@{hex(stub_fo)}: {cur.hex()}")
+
+    out = [({"id": f"{cfg['id']}_stub", "domain": cfg.get("domain", ""),
+             "note": "桩: cut==0(还没有答案) => 走 partial 交付想了一半的步骤, 否则照旧返回"},
+            stub_fo, stub_patch)]
+    for idx, (fo, ins) in enumerate(pair, 1):
+        site_rva = pe_backend.file_off_to_rva(secs, fo)
+        out.append(({"id": f"{cfg['id']}_{idx}", "domain": cfg.get("domain", ""),
+                     "note": f"没有下一步的原出口 -> 先问答案是否仍为空({ins.mnemonic} 换成 jmp 桩)"},
+                    fo, x64codec.jmp_rel32(site_rva, stub_rva) + b"\x90"))
+    return out
+
+
 _S22_CHEVRON = b"\x1b[2m> \x1b[22m"   # 11B: 上游 Site #22 的暗淡 "> " 前缀
 _S22_MARKER = b"\xe2\x81\xab"        # stock 首行前缀(不可见标记 U+206B, 3B)
 
@@ -2370,6 +2506,8 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_site24(data, funcs))
         elif strategy == "site49k_blank_row":
             resolved.extend(_resolve_site49k(data, funcs, cfg))
+        elif strategy == "site51_stub":
+            resolved.extend(_resolve_site51(data, funcs, cfg))
         elif strategy == "write_abs":
             # 绝对文件偏移写入(用于 .text cave leaf/跳转注入, 无稳定锚点):
             # offset=绝对fo, original=应用前字节(默认全零填充=full CC), patched=目标字节。

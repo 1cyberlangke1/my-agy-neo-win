@@ -581,6 +581,12 @@
       "strategy": "keepalive_telemetry",
       "domain": "cache-keepalive",
       "note": "#keepalive 把 modelapiccpa 原生 keepalive 遥测打包进 StatusLineData.CacheKeepalive(打包格式/会话亲和/四态语义与上游一致; x64 用 .data 末页活字节 + trimLastBlock code cave)"
+    },
+    {
+      "id": "site51_drip_partial",
+      "strategy": "site51_stub",
+      "domain": "cot-rendering",
+      "note": "Site #51a-c: textDrip.flush 的两个\"没有下一步\"出口改成先问 cutAtRuneBoundary 的结果 —— 0(还没有答案) 就走 partial 路径把想了一半的步骤交给对话, 否则照旧返回; 不新增 call, GC 栈映射不变"
     }
   ]
 }
