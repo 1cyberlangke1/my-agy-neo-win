@@ -12,6 +12,7 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 | 运行时脚本 `title.sh` / `statusline.sh` | **原版脚本 + zsh/jq/git**（不重写） | ✅ 实测原样运行 |
 | 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要；已加 Windows 二进制路径 fallback | ✅ 可用 |
 | MCP `consult_gemini` | TCP loopback 适配（`consult_gemini/_compat.py`） | ✅ 已适配 |
+| 系统提示词模板覆盖 | `prompt_templates_win.py`（复用 `templates/`，PE 地址换算） | ✅ 已适配 |
 
 ## 2. 前置依赖安装（关键）
 
@@ -88,6 +89,16 @@ python patch_agy_win.py --revert <path\to\agy.exe>      # 从备份还原
 
 `pe_backend.py` 自动扫描 Go pclntab 定位符号，升级 agy 版本通常零改；站点数据集中在
 `sites_win.json`，升级时优先改数据、不改代码。
+
+系统提示词模板覆盖（5 个 `.tmpl` 槽，Windows/macOS 模板内容一致）：
+
+```powershell
+python prompt_templates_win.py probe
+python prompt_templates_win.py apply  --binary <path\to\agy.exe>
+python prompt_templates_win.py revert --binary <path\to\agy.exe>
+```
+
+apply 时会生成 `<exe>.tplbak` 整文件备份，revert 从它恢复（字节完全一致）。
 
 ## 5. MCP consult_gemini
 
