@@ -152,6 +152,9 @@ FAIL: StatusLineData.cache_keepalive missing;
 | :--- | :--- |
 | Site #34 极性槽：`.data` 文件偏移 `0xd2e3077`，VA `0x14d2e4e77` | `find_polarity_slot()` 输出；byte=0、可写；`.data` 头 `0x14d2e4e60/0x80` 两相邻 14 行死表（ptr 0x14d362160/0x14d362240，差 224），被 `halloween.init` 引用 |
 | #46/#47 事件匹配类型地址正确 | Go rtype 名解析：`0xb90e1f0`→`*uv.DarkColorSchemeEvent`、`0xb90e310`→`*uv.LightColorSchemeEvent`、`0xb904d10`→`*tea.backgroundColorMsg` |
+| #46 重定向目标正确 | x64 `translateInputEvent@0x3b76e00..0x3b77420` 的 `test rbx,rbx;je` 默认(return e)在 `0x3b773d3`（`mov rax,rbx;mov rbx,rcx;leave;ret`），#46 改的就是这里 |
+| SetTerminalBackground 极性写入点 | `0x3dc7ce0..0x3dc7fa0`；`mov [rax+0x3f],sil @ fo 0x3dc7e38(+0x158)`，后续 `+0x15c mov [rax+0x48],rdi`、`+0x160 cmp [rip+..],0`、`+0x167 jne` |
+| RerenderAll 地址 | `store.(*Manager).RerenderAll @ 0x3d7a2c0..0x3d7a360` |
 | gateway SessionId 站点生效 | live 探针：stock `missing` → patched 通过 |
 | DEC2031 序列站点生效 | live 探针：stock `2031h=False` → patched `True` |
 | tool_marks 字形 cave 写入正确 | 真实 apply 后 cave `e28b86 e28ba9 e272a6`（⋆⊹✦） |
