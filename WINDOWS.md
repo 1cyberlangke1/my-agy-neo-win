@@ -9,7 +9,7 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 | 组件 | Windows 方案 | 状态 |
 | :--- | :--- | :--- |
 | 二进制补丁器 | `patch_agy_win.py` + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ 可用，`--probe/--apply/--revert` |
-| 运行时脚本 `title.sh` / `statusline.sh` | **原版脚本 + zsh/jq/git**（不重写） | ✅ 实测原样运行 |
+| 运行时脚本 `title.sh` / `statusline.sh` | `title.sh` 原版原样运行；`statusline_win.sh` = 原版副本 + 3 处本机适配（上游 `statusline.sh` 零改动） | ✅ 实测运行 |
 | 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要；已加 Windows 二进制路径 fallback | ✅ 可用 |
 | MCP `consult_gemini` | TCP loopback 适配（`consult_gemini/_compat.py`） | ✅ 已适配 |
 | 系统提示词模板覆盖 | `prompt_templates_win.py`（复用 `templates/`，PE 地址换算） | ✅ 已适配 |
@@ -35,12 +35,13 @@ Windows 上用 MSYS2 装 zsh/jq/tail/sed/grep，**git 用已装的 Git for Windo
 git --version                          # git version 2.55.0.windows.3
 ```
 
-> 注意：`statusline.sh` 的分支脏检测已从硬编码 `/usr/bin/git` 改为 PATH 里的 `git`，
-> 以便同时兼容 macOS 与 Git for Windows。
+> 注意：上游 `statusline.sh` 保持原样（macOS 用 `/usr/bin/git`、`/usr/bin/defaults`、`/usr/bin/tail`）。
+> Windows 用复制适配版 `statusline_win.sh`，仅改 3 处：`/usr/bin/git` → PATH 的 `git`（Git for Windows）、
+> `/usr/bin/tail` → `tail`、macOS `defaults` → 注册表 `AppsUseLightTheme` 探测明暗主题。
 
 > 三个脚本在 zsh 下 `zsh -n` 语法检查全部通过；喂 StatusLineData JSON 实测：
-> `title.sh` 输出 `✦ agy-neo ⋅ Fix the bug`，`statusline.sh` 输出完整 truecolor powerline
-> （含 `main*` 分支脏标记）。**无需 Python 重写**。
+> `title.sh` 输出 `✦ agy-neo ⋅ Fix the bug`，`statusline_win.sh` 输出完整 truecolor powerline
+> （含 `main*` 分支脏标记）。**无需 Python 重写**；上游脚本零改动，升级时重新复制再改 3 处即可。
 
 ## 3. 让 agy.exe 调用脚本
 
@@ -52,7 +53,7 @@ agy 从 `~/.gemini/antigravity-cli/settings.json` 读 `statusLine.command` / `ti
 {
   "statusLine": {
     "type": "command",
-    "command": "C:\\msys64\\usr\\bin\\zsh.exe -c ~/.gemini/antigravity-cli/statusline.sh",
+    "command": "C:\\msys64\\usr\\bin\\zsh.exe -c ~/.gemini/antigravity-cli/statusline_win.sh",
     "enabled": true
   },
   "title": {
@@ -63,7 +64,7 @@ agy 从 `~/.gemini/antigravity-cli/settings.json` 读 `statusLine.command` / `ti
 }
 ```
 
-把仓库里的 `statusline.sh` / `title.sh` / `agy-neo.conf` 复制到 `~/.gemini/antigravity-cli/`。
+把仓库里的 `statusline_win.sh`（复制时请重命名为 `statusline.sh` 放入目标目录）/ `title.sh` / `agy-neo.conf` 复制到 `~/.gemini/antigravity-cli/`。
 （上游 `patch_agy.py --apply` 会在 Unix 上自动做这件事；Windows 用上面的补丁器二进制流程后，
 按本节手动同步脚本即可。）
 
