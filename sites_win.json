@@ -486,6 +486,18 @@
       "verify_after_off": 5,
       "domain": "thinking-fold",
       "note": "#54f 折叠 snippet 与 header 之间的 `\\n` 长度 1->0, 由两行变一行"
+    },
+    {
+      "id": "site7b_zero_max_tokens",
+      "strategy": "site7b_cave",
+      "domain": "context-window",
+      "note": "#7b config.applyFeatureProviderCheckpointOverrideConfig -> MergeConfigsDedup 之前把 expCp.MaxTokenLimit(+0xc) 清零, 实验默认值不能把 512K/900K 改回 256K(上游 24B: cbz x0; str wzr,[x0,#0xc]; 4xNOP 的 x64 等价)"
+    },
+    {
+      "id": "keepalive_telemetry",
+      "strategy": "keepalive_telemetry",
+      "domain": "cache-keepalive",
+      "note": "#keepalive 把 modelapiccpa 原生 keepalive 遥测打包进 StatusLineData.CacheKeepalive(打包格式/会话亲和/四态语义与上游一致; x64 用 .data 末页活字节 + trimLastBlock code cave)"
     }
   ]
 }
