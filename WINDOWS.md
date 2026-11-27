@@ -144,6 +144,20 @@ FAIL: StatusLineData.cache_keepalive missing;
 
 这张表就是"哪些站点真的生效、哪些真的缺"的可证伪证据：2 项已证明生效，4 项已证明缺失。
 
+### 4c. 已实锤验证的锚点与事实（可复现）
+
+以下每条都有命令输出/解析结果佐证，非推测：
+
+| 事实 | 证据 |
+| :--- | :--- |
+| Site #34 极性槽：`.data` 文件偏移 `0xd2e3077`，VA `0x14d2e4e77` | `find_polarity_slot()` 输出；byte=0、可写；`.data` 头 `0x14d2e4e60/0x80` 两相邻 14 行死表（ptr 0x14d362160/0x14d362240，差 224），被 `halloween.init` 引用 |
+| #46/#47 事件匹配类型地址正确 | Go rtype 名解析：`0xb90e1f0`→`*uv.DarkColorSchemeEvent`、`0xb90e310`→`*uv.LightColorSchemeEvent`、`0xb904d10`→`*tea.backgroundColorMsg` |
+| gateway SessionId 站点生效 | live 探针：stock `missing` → patched 通过 |
+| DEC2031 序列站点生效 | live 探针：stock `2031h=False` → patched `True` |
+| tool_marks 字形 cave 写入正确 | 真实 apply 后 cave `e28b86 e28ba9 e272a6`（⋆⊹✦） |
+| 70 站点字节层零漂移 | `sites_diff_win.py`：70 站点 0 漂移 |
+| 上游文件零改动 | `git status -- probe_agy.py capture_prompt.py patch_agy.py prompt_templates.py` 为空 |
+
 **证据边界（如实标注）**：
 - 机械层（probe/sites_diff）：只证明"改到了指定字节且未误伤周边"，**不等于语义正确**
 - TUI 快照 diff：行为层证据，覆盖 TUI 可见站点（用户提示横线、sticky header、CoT 头等）
