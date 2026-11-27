@@ -1,316 +1,929 @@
 #!/usr/bin/env python3
-"""Windows TUI 行为探针 (照搬 probe_agy.py, 自包含)。
-本地 mock Gemini server (标准库) 让 agy 的请求全打到本地 -> 不消耗真实额度。
-pywinpty 驱动 agy.exe TUI; 后台读线程 + queue 收输出(无 sleep 轮询); Screen 解析 VT100 成快照。
-input=两份 exe(原版/补丁版); output=两份快照目录, 供 diff。
-用法: python probe_agy_win.py <stock.exe> <patched.exe> <outdir> [--fast]
+"""Probe an agy binary as it is used, on a loopback endpoint that spends no quota.
+
+`rehearse` is the whole upgrade rehearsal in one command: it fetches a newer release (or takes
+`--stock`), and on copies, never the installed binary, reports what upstream changed and whether
+the patch still holds. It runs the three checks below, each against a loopback endpoint and an
+isolated app data dir:
+
+    wire    one print-mode turn per model ID; prints the request path and thinking config it sends
+    tui     drives the TUI in a pty through a canned turn (two thoughts, an answer), `/model`, its
+            context selector and `/context`; writes each screen as text plus its styled runs
+    sites   compares every patch site of two clean binaries: patched bytes, and the stock code around
+            them. A site whose bytes are derived from the binary always reads as clean, so this is
+            what catches a struct field or frame slot that moved (references/context-window-patch.md §5.4)
+
+`tui --against DIR` diffs the new snapshots against an earlier run, with versions, temp paths and
+elapsed seconds masked. A pty cannot be opened inside the Claude Code sandbox; run `tui` outside it.
+
+    python3 probe_agy.py rehearse
+    python3 probe_agy.py wire  --binary /tmp/agy-new/agy
+    python3 probe_agy.py tui   --binary ~/.local/bin/agy --out /tmp/tui-old
+    python3 probe_agy.py tui   --binary /tmp/agy-new/agy --out /tmp/tui-new --against /tmp/tui-old
+    python3 probe_agy.py sites ~/.local/bin/agy.v1.5.11.orig /tmp/agy-new/agy.v1.5.12.orig
 """
-import sys, os, re, json, time, shutil, tempfile, http.server, threading, socket, queue
+
+from __future__ import annotations
+
+import argparse
+import codecs
+import difflib
+import http.server
+import json
+import os
+import queue
+import re
+import shutil
+import struct
+import concurrent.futures
+import subprocess
+import sys
+import tempfile
+import threading
+import time
 from pathlib import Path
+
 from winpty import PtyProcess
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import capture_prompt_win as capture_prompt
+import patch_agy
+import prompt_templates
 
-COLS, ROWS = 110, 60
+DEFAULT_BINARY = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "agy/bin/agy.exe"
+STATE_DIR = Path.home() / ".gemini" / capture_prompt.STATE_SUBDIR
+WIRE_MODELS = [
+    *(f"gemini-4-neon-{e}" for e in ("low", "medium", "high", "xhigh")),
+    *(f"gemini-4-hydrogen-{e}" for e in ("low", "medium", "high", "xhigh")),
+    *(f"gemini-4-carbon-{e}" for e in ("low", "medium", "high")),
+    *(f"gemini-4-argon-{e}" for e in ("low", "medium", "high")),
+]
+COLS, ROWS = 110, 60  # tall enough that no probed screen scrolls its first rows away
 THOUGHTS = (
     "**Weighing the greeting**\n\nThe user said hello, so a short reply fits.",
     "\n\nSecond paragraph: mention one command so inline code shows.",
 )
 ANSWER = "Hello. Run `ls` to list files.\n\nSecond paragraph of the answer."
-# (name, keys, wait秒); --fast 时 wait 统一压缩
-# Windows onboarding: ToS 页(\r,\r,↓,→,\r) 后到信任页(默认 Yes), 只 \r 确认, 不再按箭头
-ONBOARDING = [("", "\r", 1.5), ("", "\r", 0.8), ("", "\x1b[B", 0.6), ("", "\x1b[C", 0.6),
-              ("", "\r", 2.5), ("start", "\r", 4.0)]
+# A fresh app data dir opens with the color scheme, the terms (opt out of data use), and folder trust.
+ONBOARDING = [("", "\r", 1.5), ("", "\r", 0.8), ("", "\x1b[B", 0.6), ("", "\x1b[C", 0.6), ("", "\r", 2.5), ("start", "\r", 4.0)]
 SCENARIO = [
-    ("typed", "hello", 0.8), ("thinking", "\r", 3.8), ("done", "", 6.0),
-    ("model", "/model\r", 2.5), ("model-context", "\t", 1.0),
-    ("model-closed", "\x1b", 1.0), ("context", "/context\r", 2.5),
+    ("typed", "hello", 0.8),
+    ("thinking", "\r", 3.8),      # the second thought is live; the pending line counts
+    ("done", "", 6.0),
+    ("model", "/model\r", 2.5),
+    ("model-context", "\t", 1.0),  # tab moves the context selector
+    ("model-closed", "\x1b", 1.0),
+    ("context", "/context\r", 2.5),
 ]
-FAST = "--fast" in sys.argv
-SCALE = 0.25 if FAST else 1.0
-THINK_GAP = 0.4 if FAST else 2.5   # mock 两次 thought 之间的间隔
 
-# --- VT100 屏幕解析 (照搬 probe_agy.Screen) -------------------------------------
+
+# --- wire -------------------------------------------------------------------------------------
+
+def _state_subdir(path: Path) -> str:
+    """Compute `--app_data_dir` relative to `~/.gemini` (Go's filepath.Join strips leading `/`)."""
+    return os.path.relpath(path, Path.home() / ".gemini")
+
+
+def run_wire(binary: Path, models: list[str], max_workers: int = 6) -> dict[str, str]:
+    """Print, and return by model ID, the request each one sends; a model the binary rejects maps to `FAILED: ...`."""
+    root = Path(tempfile.mkdtemp(prefix="agy-wire-"))
+
+    def probe_one(idx: int, model: str) -> tuple[str, str]:
+        work = root / f"w{idx}"
+        state = root / f"s{idx}"
+        work.mkdir()
+        try:
+            path, body = capture_prompt.run_scenario_with_path(
+                binary, work, ["--model", model], "say hi", state_subdir=_state_subdir(state),
+            )
+        except RuntimeError as exc:
+            reason = next((line for line in str(exc).splitlines() if line.startswith("error:")), str(exc).splitlines()[-1])
+            return model, f"FAILED: {reason[:160]}"
+        config = body.get("generationConfig", {})
+        return model, f"{path.split('?')[0]:56s} thinkingConfig={json.dumps(config.get('thinkingConfig'))}"
+
+    sent: dict[str, str] = {}
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, max(1, len(models)))) as pool:
+            futs = [pool.submit(probe_one, idx, m) for idx, m in enumerate(models)]
+            for fut in futs:
+                model, line = fut.result()
+                sent[model] = line
+                print(f"{model:26s} {line}", flush=True)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    return sent
+
+
+# --- tui --------------------------------------------------------------------------------------
+
+class _Gemini(http.server.BaseHTTPRequestHandler):
+    """Answers the agent turn with a slow stream of two thoughts and an answer; anything else briefly."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+    def _send(self, body: bytes, content_type: str) -> None:
+        self.send_response(200)
+        self.send_header("content-type", content_type)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        self._send(b'{"models":[]}', "application/json")
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        stream = "streamGenerateContent" in self.path
+        if not stream or len(body) < 20000:  # titles and other background calls carry short prompts
+            reply = json.dumps({
+                "candidates": [{"content": {"role": "model", "parts": [{"text": "Greeting"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 1, "totalTokenCount": 11},
+            }).encode()
+            if stream:
+                self._send(b"data: " + reply + b"\n\n", "text/event-stream")
+            else:
+                self._send(reply, "application/json")
+            return
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("connection", "close")
+        self.end_headers()
+
+        def event(parts: list[dict], **candidate: object) -> None:
+            data: dict = {"candidates": [{"content": {"role": "model", "parts": parts}, **candidate}]}
+            if candidate:
+                data["usageMetadata"] = {"promptTokenCount": 41000, "candidatesTokenCount": 30, "thoughtsTokenCount": 25, "totalTokenCount": 41055}
+            self.wfile.write(b"data: " + json.dumps(data).encode() + b"\n\n")
+            self.wfile.flush()
+
+        for thought in THOUGHTS:
+            event([{"text": thought, "thought": True}])
+            time.sleep(2.5)
+        event([{"text": ANSWER}])
+        time.sleep(0.3)
+        event([{"text": ""}], finishReason="STOP")
+        self.close_connection = True
+
+
 _CSI = re.compile(r"\x1b\[([?>=<]?)([0-9;:]*)[ -/]*([@-~])")
 _STRING = re.compile(r"\x1b[\]P_^][^\x07\x1b]*(?:\x07|\x1b\\)")
 _SGR_FLAGS = {1: "bold", 2: "faint", 3: "italic", 4: "underline", 7: "reverse"}
 _SGR_RESETS = {22: ("bold", "faint"), 23: ("italic",), 24: ("underline",), 27: ("reverse",), 39: ("fg",), 49: ("bg",)}
 _BLANK = (" ", "")
 
+
 class Screen:
-    def __init__(self):
+    """The subset of a VT100 that bubbletea's renderer uses: cursor moves, erases, scrolls, and SGR."""
+
+    def __init__(self) -> None:
         self.grid = [[_BLANK] * COLS for _ in range(ROWS)]
-        self.row = self.col = 0
-        self.attrs = {}
+        self.row = self.col = 0  # col == COLS is a pending wrap
+        self.attrs: dict[str, object] = {}
         self.pending = ""
-    def _style(self):
+
+    def _style(self) -> str:
         return ",".join(k if v is True else f"{k}={v}" for k, v in sorted(self.attrs.items()))
-    def _erased(self):
+
+    def _erased(self) -> tuple[str, str]:
         return (" ", self._style()) if "bg" in self.attrs else _BLANK
-    def _line_feed(self):
+
+    def _line_feed(self) -> None:
         if self.row == ROWS - 1:
-            self.grid.pop(0); self.grid.append([_BLANK] * COLS)
+            self.grid.pop(0)
+            self.grid.append([_BLANK] * COLS)
         else:
             self.row += 1
-    def _sgr(self, params):
+
+    def _sgr(self, params: list[int]) -> None:
         i = 0
         while i < len(params):
             p = params[i]
-            if p == 0: self.attrs = {}
-            elif p in _SGR_FLAGS: self.attrs[_SGR_FLAGS[p]] = True
+            if p == 0:
+                self.attrs = {}
+            elif p in _SGR_FLAGS:
+                self.attrs[_SGR_FLAGS[p]] = True
             elif p in _SGR_RESETS:
-                for key in _SGR_RESETS[p]: self.attrs.pop(key, None)
+                for key in _SGR_RESETS[p]:
+                    self.attrs.pop(key, None)
             elif p in (38, 48) and i + 2 < len(params):
                 key = "fg" if p == 38 else "bg"
-                if params[i + 1] == 5: self.attrs[key] = str(params[i + 2]); i += 2
-                else: self.attrs[key] = "#%02x%02x%02x" % tuple(params[i + 2 : i + 5]); i += 4
-            elif 30 <= p <= 37 or 90 <= p <= 97: self.attrs["fg"] = str(p - 30 if p < 90 else p - 82)
-            elif 40 <= p <= 47 or 100 <= p <= 107: self.attrs["bg"] = str(p - 40 if p < 100 else p - 92)
+                if params[i + 1] == 5:
+                    self.attrs[key] = str(params[i + 2])
+                    i += 2
+                else:
+                    self.attrs[key] = "#%02x%02x%02x" % tuple(params[i + 2 : i + 5])
+                    i += 4
+            elif 30 <= p <= 37 or 90 <= p <= 97:
+                self.attrs["fg"] = str(p - 30 if p < 90 else p - 82)
+            elif 40 <= p <= 47 or 100 <= p <= 107:
+                self.attrs["bg"] = str(p - 40 if p < 100 else p - 92)
             i += 1
-    def _csi(self, params, final):
-        def n(k=0, default=1): return int(params[k]) if len(params) > k and params[k] else default
-        if final == "m": self._sgr([int(p) if p else 0 for p in params] or [0]); return
-        self.col = min(self.col, COLS - 1)
-        if final in "Hf": self.row, self.col = min(ROWS, n(0)) - 1, min(COLS, n(1)) - 1
-        elif final == "A": self.row = max(0, self.row - n())
-        elif final == "B": self.row = min(ROWS - 1, self.row + n())
-        elif final == "C": self.col = min(COLS - 1, self.col + n())
-        elif final == "D": self.col = max(0, self.col - n())
-        elif final == "G": self.col = min(COLS, n()) - 1
-        elif final == "d": self.row = min(ROWS, n()) - 1
+
+    def _csi(self, params: list[str], final: str) -> None:
+        def n(k: int = 0, default: int = 1) -> int:
+            return int(params[k]) if len(params) > k and params[k] else default
+
+        if final == "m":
+            self._sgr([int(p) if p else 0 for p in params] or [0])
+            return
+        self.col = min(self.col, COLS - 1)  # any cursor command drops a pending wrap
+        if final in "Hf":
+            self.row, self.col = min(ROWS, n(0)) - 1, min(COLS, n(1)) - 1
+        elif final == "A":
+            self.row = max(0, self.row - n())
+        elif final == "B":
+            self.row = min(ROWS - 1, self.row + n())
+        elif final == "C":
+            self.col = min(COLS - 1, self.col + n())
+        elif final == "D":
+            self.col = max(0, self.col - n())
+        elif final == "G":
+            self.col = min(COLS, n()) - 1
+        elif final == "d":
+            self.row = min(ROWS, n()) - 1
         elif final == "K":
             mode = n(0, 0)
             span = (self.col, COLS) if mode == 0 else (0, self.col + 1) if mode == 1 else (0, COLS)
-            self.grid[self.row][span[0]:span[1]] = [self._erased()] * (span[1] - span[0])
+            self.grid[self.row][span[0] : span[1]] = [self._erased()] * (span[1] - span[0])
         elif final == "X":
             end = min(COLS, self.col + n())
-            self.grid[self.row][self.col:end] = [self._erased()] * (end - self.col)
+            self.grid[self.row][self.col : end] = [self._erased()] * (end - self.col)
         elif final == "J":
             mode = n(0, 0)
             if mode == 0:
-                self.grid[self.row][self.col:] = [_BLANK] * (COLS - self.col)
-                for r in range(self.row + 1, ROWS): self.grid[r] = [_BLANK] * COLS
-            elif mode in (2, 3): self.grid = [[_BLANK] * COLS for _ in range(ROWS)]
+                self.grid[self.row][self.col :] = [_BLANK] * (COLS - self.col)
+                for r in range(self.row + 1, ROWS):
+                    self.grid[r] = [_BLANK] * COLS
+            elif mode in (2, 3):
+                self.grid = [[_BLANK] * COLS for _ in range(ROWS)]
         elif final == "L":
-            for _ in range(n()): self.grid.insert(self.row, [_BLANK] * COLS); self.grid.pop()
+            for _ in range(n()):
+                self.grid.insert(self.row, [_BLANK] * COLS)
+                self.grid.pop()
         elif final == "M":
-            for _ in range(n()): self.grid.pop(self.row); self.grid.append([_BLANK] * COLS)
+            for _ in range(n()):
+                self.grid.pop(self.row)
+                self.grid.append([_BLANK] * COLS)
         elif final == "S":
-            for _ in range(n()): self.grid.pop(0); self.grid.append([_BLANK] * COLS)
-    def feed(self, text):
+            for _ in range(n()):
+                self.grid.pop(0)
+                self.grid.append([_BLANK] * COLS)
+
+    def feed(self, text: str) -> None:
         text, i = self.pending + text, 0
         while i < len(text):
             ch = text[i]
             if ch == "\x1b":
                 if m := _CSI.match(text, i):
-                    if not m.group(1): self._csi(m.group(2).replace(":", ";").split(";") if m.group(2) else [], m.group(3))
+                    if not m.group(1):  # private modes and queries change nothing on screen
+                        self._csi(m.group(2).replace(":", ";").split(";") if m.group(2) else [], m.group(3))
                     i = m.end()
-                elif m := _STRING.match(text, i): i = m.end()
-                elif i + 1 < len(text) and text[i + 1] not in "[]P_^": i += 3 if text[i + 1] in "()" else 2
-                else: break
+                elif m := _STRING.match(text, i):
+                    i = m.end()
+                elif i + 1 < len(text) and text[i + 1] not in "[]P_^":
+                    i += 3 if text[i + 1] in "()" else 2
+                else:
+                    break  # an unfinished sequence: wait for the rest
                 continue
-            if ch == "\r": self.col = 0
-            elif ch == "\n": self._line_feed()
-            elif ch == "\b": self.col = max(0, min(self.col, COLS - 1) - 1)
-            elif ch == "\t": self.col = min(COLS - 1, (min(self.col, COLS - 1) // 8 + 1) * 8)
+            if ch == "\r":
+                self.col = 0
+            elif ch == "\n":
+                self._line_feed()
+            elif ch == "\b":
+                self.col = max(0, min(self.col, COLS - 1) - 1)
+            elif ch == "\t":  # the renderer moves the cursor with hard tabs
+                self.col = min(COLS - 1, (min(self.col, COLS - 1) // 8 + 1) * 8)
             elif ch >= " ":
-                if self.col >= COLS: self.col = 0; self._line_feed()
-                self.grid[self.row][self.col] = (ch, self._style()); self.col += 1
+                if self.col >= COLS:
+                    self.col = 0
+                    self._line_feed()
+                self.grid[self.row][self.col] = (ch, self._style())
+                self.col += 1
             i += 1
         self.pending = text[i:]
-    def dump(self):
-        out = []
+
+    def dump(self) -> str:
+        """Each non-empty row as text, followed by its styled runs (`~ [style]'text'`) when it has any."""
+        out: list[str] = []
         for cells in self.grid:
             text = "".join(c for c, _ in cells).rstrip()
-            if not text and not any(style for _, style in cells): continue
+            if not text and not any(style for _, style in cells):
+                continue
             out.append(text)
             runs, start = [], 0
             for end in range(1, COLS + 1):
                 if end == COLS or cells[end][1] != cells[start][1]:
-                    if cells[start][1]: runs.append(f"[{cells[start][1]}]{''.join(c for c, _ in cells[start:end])!r}")
+                    if cells[start][1]:
+                        runs.append(f"[{cells[start][1]}]{''.join(c for c, _ in cells[start:end])!r}")
                     start = end
-            if runs: out.append("      ~ " + " ".join(runs))
+            if runs:
+                out.append("      ~ " + " ".join(runs))
         return "\n".join(out) + "\n"
 
-# --- 本地 mock Gemini (照搬, 时序可配) ------------------------------------------
-class _Gemini(http.server.BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-    def log_message(self, *_): pass
-    def _send(self, body, ct):
-        self.send_response(200); self.send_header("content-type", ct)
-        self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
-    def do_GET(self): self._send(b'{"models":[]}', "application/json")
-    def do_POST(self):
-        body = self.rfile.read(int(self.headers.get("content-length", 0)))
-        stream = "streamGenerateContent" in self.path
-        if not stream or len(body) < 20000:
-            reply = json.dumps({"candidates": [{"content": {"role": "model", "parts": [{"text": "Greeting"}]}, "finishReason": "STOP"}],
-                                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 1, "totalTokenCount": 11}}).encode()
-            self._send(b"data: " + reply + b"\n\n" if stream else reply, "text/event-stream" if stream else "application/json")
-            return
-        self.send_response(200); self.send_header("content-type", "text/event-stream")
-        self.send_header("connection", "close"); self.end_headers()
-        def event(parts, **cand):
-            data = {"candidates": [{"content": {"role": "model", "parts": parts}, **cand}]}
-            if cand: data["usageMetadata"] = {"promptTokenCount": 41000, "candidatesTokenCount": 30, "thoughtsTokenCount": 25, "totalTokenCount": 41055}
-            self.wfile.write(b"data: " + json.dumps(data).encode() + b"\n\n"); self.wfile.flush()
-        for thought in THOUGHTS:
-            event([{"text": thought, "thought": True}]); time.sleep(THINK_GAP)
-        event([{"text": ANSWER}]); time.sleep(0.2)
-        event([{"text": ""}], finishReason="STOP")
-        self.close_connection = True
 
-# --- TUI 驱动 -------------------------------------------------------------------
-def _state_subdir(state_dir):
-    # agy 要求 --app_data_dir 相对 ~/.gemini, 不能绝对路径
-    return os.path.relpath(state_dir, Path.home() / ".gemini")
+def _spawn_pty(argv: list[str], cwd: Path, env: dict) -> tuple:
+    """pywinpty 启动 TUI + 后台读线程入队(替代 Unix os.openpty/select)。返回 (proc, q, raw, stop)。"""
+    proc = PtyProcess.spawn(argv, cwd=str(cwd), env=env, dimensions=(ROWS, COLS))
+    q: queue.Queue = queue.Queue()
+    raw = bytearray()
+    stop = threading.Event()
 
-def run_tui(binary, out, port):
-    out.mkdir(parents=True, exist_ok=True)
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), _Gemini)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    root = Path(tempfile.mkdtemp(prefix="agy-tui-win-"))
-    workspace = root / "work"; state_dir = root / "state"; workspace.mkdir(); state_dir.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("AGY_", "GEMINI_", "GOOGLE_"))}
-    env.update(GEMINI_API_KEY="probe", GOOGLE_GEMINI_BASE_URL=f"http://127.0.0.1:{port}",
-               AGY_CLI_DISABLE_AUTO_UPDATE="true", AGY_CLI_AUTO_COMPACT_OVERRIDE="512K",
-               TERM="xterm-256color", COLORTERM="truecolor")
-    # 忠实照抄原作者 rehearse 的 settings
-    settings = {"modelProvider": "gemini", "model": "Gemini 4 Hydrogen (High)", "showTips": False}
-    argv = [str(binary), f"--app_data_dir={_state_subdir(state_dir)}", "--settings", json.dumps(settings)]
-    proc = PtyProcess.spawn(argv, cwd=str(workspace), env=env, dimensions=(ROWS, COLS))
-
-    # 后台读线程: pywinpty read() 返回 str(非bytes), 阻塞直到有数据; 入队, 无 sleep 轮询
-    q = queue.Queue(); raw = bytearray(); stop = threading.Event()
-    def reader():
+    def reader() -> None:
         while not stop.is_set():
-            try: chunk = proc.read(65536)   # str
-            except EOFError: q.put(None); return
-            except Exception as e:
-                # 停止信号引发的异常是正常的; 其它异常入队让主逻辑可见, 不静默掩盖
+            try:
+                chunk = proc.read(65536)          # pywinpty 返回 str, 阻塞至有数据
+            except EOFError:
+                q.put(None); return
+            except Exception as e:                # 停止后的异常正常; 其它入队可见
                 if not stop.is_set():
                     q.put(f"<READ_ERROR:{type(e).__name__}:{e}>")
                 return
-            raw.extend(chunk.encode("utf-8", "replace")); q.put(chunk)
-    threading.Thread(target=reader, daemon=True).start()
+            raw.extend(chunk.encode("utf-8", "replace"))
+            q.put(chunk)
 
+    threading.Thread(target=reader, daemon=True).start()
+    return proc, q, raw, stop
+
+
+def run_tui(binary: Path, out: Path, settings: dict) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Gemini)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    root = Path(tempfile.mkdtemp(prefix="agy-tui-"))
+    workspace = root / "work"
+    state_dir = root / "state"
+    workspace.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AGY_", "GEMINI_", "GOOGLE_"))}
+    env.update(
+        GEMINI_API_KEY="probe", GOOGLE_GEMINI_BASE_URL=f"http://127.0.0.1:{server.server_port}",
+        AGY_CLI_DISABLE_AUTO_UPDATE="true", AGY_CLI_AUTO_COMPACT_OVERRIDE="512K",
+        TERM="xterm-256color", COLORTERM="truecolor",
+    )
+    argv = [str(binary), f"--app_data_dir={_state_subdir(state_dir)}", "--settings", json.dumps(settings)]
+    proc, q, raw, stop = _spawn_pty(argv, workspace, env)
     screen = Screen()
-    def drain(timeout):
-        # 从 queue 取数据直到 timeout 无新数据; queue.get(timeout) 事件驱动
+
+    def pump(seconds: float) -> None:
+        deadline = time.time() + seconds
         while True:
-            try: chunk = q.get(timeout=timeout)
-            except queue.Empty: return
-            if chunk is None: return
+            remain = deadline - time.time()
+            if remain <= 0:
+                return
+            try:
+                chunk = q.get(timeout=remain)          # str; 事件驱动, 无轮询
+            except queue.Empty:
+                return
+            if chunk is None:
+                return
             if chunk.startswith("<READ_ERROR:"):
-                raise RuntimeError(chunk)   # 读取错误可见, 不静默掩盖
-            text = chunk   # pywinpty 已解码为 str
-            if "\x1b]11;?" in text: proc.write("\x1b]11;rgb:0000/0000/0000\x1b\\")
-            if "\x1b[c" in text or "\x1b[0c" in text: proc.write("\x1b[?62;22c")
-            if "\x1b[6n" in text: proc.write(f"\x1b[{screen.row+1};{min(screen.col,COLS-1)+1}R")
-            screen.feed(text)
+                raise RuntimeError(chunk)
+            # Answer what bubbletea asks at startup: background color (dark), device attributes, cursor.
+            if "\x1b]11;?" in chunk:
+                proc.write("\x1b]11;rgb:0000/0000/0000\x1b\\")
+            if "\x1b[c" in chunk or "\x1b[0c" in chunk:
+                proc.write("\x1b[?62;22c")
+            if "\x1b[6n" in chunk:
+                proc.write(f"\x1b[{screen.row + 1};{min(screen.col, COLS - 1) + 1}R")
+            screen.feed(chunk)
 
     try:
-        # 忠实照抄原作者 probe_agy.run_tui: 固定 ONBOARDING + SCENARIO, 不发明自适应
-        drain(6)
+        pump(6)
         for name, keys, wait in ONBOARDING + SCENARIO:
-            if keys: proc.write(keys)
-            drain(wait)
-            if name: (out / f"{name}.txt").write_text(screen.dump(), encoding="utf-8")
-        (out / "final.txt").write_text(screen.dump(), encoding="utf-8")
+            proc.write(keys)
+            pump(wait)
+            if name:
+                (out / f"{name}.txt").write_text(screen.dump())
     finally:
         stop.set()
-        # 进程可能已自行退出, 此时 terminate 抛异常是正常的; 不掩盖其它异常
         try:
             proc.terminate(force=True)
         except (OSError, EOFError):
             pass
-        server.shutdown(); server.server_close()
+        server.shutdown()
+        server.server_close()
         (out / "raw.bin").write_bytes(raw)
         shutil.rmtree(root, ignore_errors=True)
 
-def free_port():
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
 
-# 照抄原作者 probe_agy._MASKS: mask 临时目录/版本/秒数等噪音, diff 只剩真实站点差异
-_MASKS = [(re.compile(r"agy-tui-win-\w+"), "agy-tui-X"),
-          (re.compile(r"\b1\.\d+\.\d+\b"), "N.N.N"),
-          (re.compile(r"\b\d+s\b"), "Ns"),
-          (re.compile(r"[A-Za-z]:[\\/][^ '\"\r\n]*?/work"), "<WORK>"),
-          (re.compile(r"[A-Za-z]:\\\\Users\\\\35317\\\\AppData\\\\Local\\\\Temp\\\\agy-tui-win-\w+"), "<WORK>")]
+_MASKS = [(re.compile(r"agy-tui-\w+"), "agy-tui-X"), (re.compile(r"\b1\.\d+\.\d+\b"), "N.N.N"), (re.compile(r"\b\d+s\b"), "Ns")]
 
-def mask(text: str) -> str:
-    for pat, repl in _MASKS:
-        text = pat.sub(repl, text)
-    return text
 
-def diff_snapshots(outdir: Path) -> int:
-    """diff stock vs patched 的快照; 返回有差异的快照数。差异是补丁的真实行为效果。"""
-    import difflib
-    total = 0
-    stock_dir, patched_dir = outdir / "stock", outdir / "patched"
-    for f in sorted(stock_dir.glob("*.txt")):
-        b = patched_dir / f.name
-        if not b.exists():
+def diff_snapshots(old: Path, new: Path) -> int:
+    """Diff two snapshot dirs; return how many screens differ.
+
+    `thinking` is a moving frame, so it is compared as text with the spinner masked: the running
+    light's position and the spinner's phase depend on when the frame was taken.
+    """
+    def lines(path: Path) -> list[str]:
+        text = path.read_text()
+        for pattern, mask in _MASKS:
+            text = pattern.sub(mask, text)
+        if path.stem == "thinking":
+            return [re.sub("[◐◓◑◒]", "◐", line) for line in text.splitlines() if not line.startswith("      ~ ")]
+        return text.splitlines()
+
+    changed = 0
+    for name in [name for name, _, _ in ONBOARDING + SCENARIO if name]:
+        a, b = old / f"{name}.txt", new / f"{name}.txt"
+        delta = list(difflib.unified_diff(lines(a), lines(b), str(a), str(b), lineterm="", n=0))
+        print(f"{name:14s} {'identical' if not delta else f'{len(delta) - 2} diff lines'}")
+        if delta:
+            changed += 1
+            print("\n".join("    " + line[:220] for line in delta[2:42]))
+    return changed
+
+
+# --- sites ------------------------------------------------------------------------------------
+
+def _pc_relative(word: int) -> bool:
+    return (
+        (word & 0x7C000000) == 0x14000000                        # b, bl
+        or (word & 0x9F000000) in (0x90000000, 0x10000000)       # adrp, adr
+        or (word & 0xFF000010) == 0x54000000                     # b.cond
+        or (word & 0x7E000000) in (0x34000000, 0x36000000)       # cbz/cbnz, tbz/tbnz
+    )
+
+
+def _word_diff(a: bytes, b: bytes) -> list[str]:
+    """Words that differ and are not addresses: branches, and the `add`/`ldr` that completes an `adrp`."""
+    count = min(len(a), len(b)) // 4
+    out, prev = [], 0
+    for i, (x, y) in enumerate(zip(struct.unpack(f"<{count}I", a[: count * 4]), struct.unpack(f"<{count}I", b[: count * 4]))):
+        completes_adrp = (prev & 0x9F000000) == 0x90000000 and (prev & 31) == ((x >> 5) & 31)
+        if x != y and not _pc_relative(x) and not completes_adrp:
+            out.append(f"+{i * 4:#x} {x:08x}->{y:08x}")
+        prev = x
+    return out
+
+
+def compare_sites(old_bin: Path, new_bin: Path, context: int = 0x40) -> int:
+    old, new = old_bin.read_bytes(), new_bin.read_bytes()
+    resolve = lambda path, data: {s.name: s for s in patch_agy.resolve_patch_sites(data, patch_agy.detect_binary_version(path), strict=True)}
+    old_sites, new_sites = resolve(old_bin, old), resolve(new_bin, new)
+    for label, here, there in (("only in old", old_sites, new_sites), ("only in new", new_sites, old_sites)):
+        gone: dict[str, int] = {}
+        for name in here.keys() - there.keys():
+            gone[here[name].domain] = gone.get(here[name].domain, 0) + 1
+        for domain, count in sorted(gone.items()):
+            print(f"{label}: {count} {domain} site(s)")
+    flagged = 0
+    for name, b in new_sites.items():
+        a = old_sites.get(name)
+        if a is None or a.domain == "prompt":  # text, not code
             continue
-        a_lines = mask(f.read_text(encoding="utf-8")).splitlines()
-        b_lines = mask(b.read_text(encoding="utf-8")).splitlines()
-        if a_lines == b_lines:
-            continue
-        total += 1
-        print(f"\n===== {f.name} =====", flush=True)
-        for line in difflib.unified_diff(a_lines, b_lines, "stock", "patched", lineterm="", n=1):
-            print(line, flush=True)
-    print(f"\n有差异的快照: {total} 个", flush=True)
-    return total
+        notes = []
+        if len(a.patched) != len(b.patched):
+            notes.append(f"patched length {len(a.patched)} -> {len(b.patched)}")
+        elif delta := _word_diff(a.patched, b.patched):
+            notes.append("patched: " + " ".join(delta))
+        around = lambda data, s: data[s.offset - context : s.offset + len(s.patched) + context]
+        if delta := _word_diff(around(old, a), around(new, b)):
+            notes.append(f"stock code around it ({len(delta)} words): " + " ".join(delta[:8]))
+        if notes:
+            flagged += 1
+            print(f"- {name}\n    " + "\n    ".join(notes))
+    print(f"{len(new_sites)} sites, {flagged} to read: every flagged word should be a frame slot or a field that moved, never a different instruction")
+    return flagged
 
-def _visible_text(raw: bytes) -> str:
-    """raw pty 字节 -> 去掉 ANSI 控制序列的纯文本, 供站点效果统计。"""
-    t = re.sub(rb"\x1b\[[?>=<]?[0-9;:]*[ -/]*[@-~]", b"", raw)
-    t = re.sub(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", b"", t)
-    return t.decode("utf-8", "replace")
 
-def evidence(outdir: Path) -> int:
-    """统计 stock vs patched 的可见站点效果(省略号/verb/横线等), 输出可证伪对照表。
-    返回不一致的指标数(0=全部符合预期)。"""
-    a = _visible_text((outdir / "stock" / "raw.bin").read_bytes())
-    b = _visible_text((outdir / "patched" / "raw.bin").read_bytes())
-    # (站点, 被统计的字符串, stock 应满足, patched 应满足)
-    # pending line 耗时后缀形态: "<thought snippet>...<N>s" (stock) vs 无(shimmer 抑制)
-    def has_phase_suffix(s):
-        # 只认省略号(…)/三连点(...)紧跟的秒数: "fits.... 1s" 形态; 不匹配 "Thought for 5s"
-        return re.search(r"(?:…|\.{3,})\s*\d+s", s) is not None
-    # ��想 snippet 是否出现在 pending line(真实 thought 文本, 非 label)
-    def has_snippet(s):
-        return "so a short reply fits" in s or "inline code shows" in s
-    checks = [
-        ("#50a pending_ellipsis", "...", lambda s: s.count("...") > 0, lambda s: s.count("...") == 0),
-        ("#50a pending_ellipsis", "…",   lambda s: s.count("…") == 0,   lambda s: s.count("…") > 0),
-        ("#51f thinking_label",   "Thinking", lambda s: s.count("Thinking") == 0, lambda s: s.count("Thinking") > 0),
-        ("#51f no_snippet",       "thought snippet", lambda s: has_snippet(s), lambda s: not has_snippet(s)),
-        ("#50j no_phase_timer",   "phase suffix", lambda s: has_phase_suffix(s), lambda s: not has_phase_suffix(s)),
-        ("#9 cot_header ▾→∴",     "'▾ Thought'", lambda s: "▾ Thought" in s, lambda s: "∴ Thought" in s and "▾ Thought" not in s),
-    ]
-    # #25 横线去除: 用最终快照判断(stock 的 '> hello' 行有 ───, patched 无), raw 流式态不可靠
-    snap_a = (outdir / "stock" / "final.txt").read_text(encoding="utf-8")
-    snap_b = (outdir / "patched" / "final.txt").read_text(encoding="utf-8")
-    rule = re.compile(r">\s*hello─{3,}")
-    checks.append(("#25 no_prompt_rule", "snapshot rule",
-                   lambda _s: rule.search(snap_a) is not None,
-                   lambda _s: rule.search(snap_b) is None))
-    bad = 0
-    print("\n===== 站点效果证据 =====")
-    for site, label, want_a, want_b in checks:
-        ra, rb = want_a(a), want_b(b)
-        ok = ra and rb
-        if not ok: bad += 1
-        print(f"  {'OK ' if ok else 'FAIL'} {site:<24} {label:<14} stock={ra} patched={rb}")
-    print(f"\n证据检查: {len(checks)-bad}/{len(checks)} 通过")
-    return bad
+# --- rehearse ---------------------------------------------------------------------------------
+
+def _stage(clean: Path, dest: Path) -> tuple[Path, Path, str]:
+    """Copy a clean binary to `dest/agy` and link it as the backup --apply patches from; return both and the version."""
+    dest.mkdir(parents=True, exist_ok=True)
+    binary = dest / "agy"
+    binary.unlink(missing_ok=True)  # on a second rehearsal `clean` may be this directory's own backup, a link to it
+    shutil.copy2(clean, binary)
+    binary.chmod(0o755)
+    version = patch_agy.detect_binary_version(binary)
+    backup = patch_agy.backup_path_for(binary)
+    backup.unlink(missing_ok=True)
+    os.link(binary, backup)  # --apply replaces `agy` with a new file, so the link stays clean
+    return binary, backup, version
+
+
+def _scaffold_templates(stock: Path, version: str, old_version: str) -> tuple[str, str]:
+    """Make `templates/v<version>/` when the release has none: carry the previous release's changes over
+    when Google's originals under them are unchanged, by digest. The originals go to `stock/`, which git
+    ignores, for a person to read."""
+    templates = prompt_templates.TEMPLATES_ROOT
+    new_dir, old_dir = templates / f"v{version}", templates / f"v{old_version}"
+    if (new_dir / "system_prompts").is_dir():
+        return "ok", "present"
+    slots = {s.name: s for s in prompt_templates.iter_templates(stock.read_bytes())}
+    for slot in slots.values():
+        (new_dir / "stock" / slot.name).parent.mkdir(parents=True, exist_ok=True)
+        (new_dir / "stock" / slot.name).write_bytes(slot.content)
+    manifest = json.loads((old_dir / "prompt_overrides.json").read_text())
+    moved = [name for name, entry in manifest["templates"].items()
+             if (slot := slots.get(f"system_prompts/{name}")) is None
+             or prompt_templates.stock_digest(slot.content) != entry["stock_sha256"]]
+    if moved:
+        return "FAIL", (f"Google changed templates we change: {', '.join(moved)}. Originals dumped to {new_dir}/stock; "
+                        f"review each, then write templates/v{version}/ (templates/v{old_version}/README.md, Editing)")
+    shutil.copytree(old_dir / "system_prompts", new_dir / "system_prompts")
+    manifest["$comment"] = manifest["$comment"].replace(f"agy v{old_version}", f"agy v{version}")
+    (new_dir / "prompt_overrides.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+    return "ok", f"scaffolded from v{old_version} ({len(manifest['templates'])} changed templates, originals unchanged); README.md is left to write"
+
+
+def _stock_prompt(backup: Path, version: str, old_backup: Path, old_version: str) -> tuple[str, str]:
+    """Capture the stock prompt and tools; an experiment's default can change what the same templates render.
+    The captures stay local (git ignores stock/); the previous release's is taken first when it is missing."""
+    new, old = (prompt_templates.TEMPLATES_ROOT / f"v{v}" / "stock" for v in (version, old_version))
+    for binary, dest in ((old_backup, old), (backup, new)):
+        if binary is backup or not (dest / "PROMPT.md").is_file():
+            run = subprocess.run([sys.executable, str(capture_prompt.REPO / "capture_prompt.py"), "--binary", str(binary)],
+                                 capture_output=True, text=True)
+            if run.returncode:
+                return "FAIL", f"capture_prompt.py: {run.stderr.strip().splitlines()[-1] if run.stderr.strip() else run.returncode}"
+    same_prompt = (new / "PROMPT.md").read_text().split("\n", 1)[1] == (old / "PROMPT.md").read_text().split("\n", 1)[1]
+    same_tools = (new / "tools.json").read_bytes() == (old / "tools.json").read_bytes()
+    if same_prompt and same_tools:
+        return "ok", f"rendered prompt and tool schemas identical to v{old_version}"
+    what = " and ".join(n for n, same in (("PROMPT.md", same_prompt), ("tools.json", same_tools)) if not same)
+    return "READ", f"{what} differ from v{old_version}: diff templates/v{old_version}/stock templates/v{version}/stock"
+
+
+def run_live_probe(binary: Path) -> tuple[bool, str]:
+    """Single-session gateway PTY probe verifying SessionId, native keepalive telemetry, DEC 2031, and `/thinking` orthogonality."""
+    reqs: list[tuple[str, dict]] = []
+    turn_idx = [0]
+
+    class _LiveHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_: object) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))))
+            reqs.append((self.path, body))
+            is_main = "streamGenerateContent" in self.path and len(json.dumps(body)) >= 12000
+            if not is_main:
+                reply = json.dumps({
+                    "candidates": [{"content": {"role": "model", "parts": [{"text": "Title"}]}, "finishReason": "STOP"}],
+                    "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 1, "totalTokenCount": 11},
+                }).encode()
+                payload = b"data: " + reply + b"\n\n" if "streamGenerateContent" in self.path else reply
+                ct = "text/event-stream" if "streamGenerateContent" in self.path else "application/json"
+                self.send_response(200)
+                self.send_header("content-type", ct)
+                self.send_header("content-length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+
+            turn_idx[0] += 1
+            t = turn_idx[0]
+            thought = (
+                "**Checking probe**\n\nHidden while folded."
+                if t == 1
+                else "**Checking expanded**\n\nExpanded body text."
+            )
+            answer = (
+                "First answer."
+                if t == 1
+                else "Second answer.\n\n```text\nlight_code_probe\n```\n\n```python\ndef probe(): return 1\n```"
+            )
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("connection", "close")
+            self.end_headers()
+            chunks = [
+                {"candidates": [{"content": {"role": "model", "parts": [{"thought": True, "text": thought}]}}],
+                 "usageMetadata": {"promptTokenCount": 1200, "candidatesTokenCount": 10, "cachedContentTokenCount": 1000, "totalTokenCount": 1210}},
+                {"candidates": [{"content": {"role": "model", "parts": [{"text": answer}]}, "finishReason": "STOP"}],
+                 "usageMetadata": {"promptTokenCount": 1200, "candidatesTokenCount": 15, "thoughtsTokenCount": 25, "cachedContentTokenCount": 1000, "totalTokenCount": 1240}},
+            ]
+            for i, c in enumerate(chunks):
+                self.wfile.write(b"data: " + json.dumps(c).encode() + b"\n\n")
+                self.wfile.flush()
+                if i == 0:
+                    time.sleep(1.2)
+            self.close_connection = True
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _LiveHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    root = Path(tempfile.mkdtemp(prefix="agy-live-"))
+    work, state = root / "work", root / "state"
+    work.mkdir()
+    sl_log = root / "sl.jsonl"
+    # Windows: agy 用 cmd /c 执行 statusLine.command; 用 .cmd 调系统 python (读 stdin JSON 追加到日志, 回 SL_OK)
+    sl_py = root / "sl_probe.py"
+    sl_py.write_text(
+        "import sys\n"
+        f"open({str(sl_log)!r}, 'ab').write(sys.stdin.buffer.read().strip() + b'\\n')\n"
+        "print('SL_OK')\n",
+        encoding="utf-8",
+    )
+    sl_script = root / "sl.cmd"
+    sl_script.write_text(f'@echo off\r\n"{sys.executable}" "{sl_py}"\r\n', encoding="utf-8")
+
+    settings = {
+        "modelProvider": "",
+        "model": "gemini-4-hydrogen-high",
+        "verbosity": "high",
+        "showThinking": False,
+        "showTips": False,
+        "statusLine": {"type": "command", "command": str(sl_script), "enabled": True},
+    }
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AGY_", "GEMINI_", "GOOGLE_"))}
+    env.update(
+        TERM="xterm-256color",
+        COLORTERM="truecolor",
+        AGY_CLI_DISABLE_AUTO_UPDATE="true",
+        AGY_CLI_AUTO_COMPACT_OVERRIDE="512K",
+        AGY_LLM_GATEWAY_URL=f"http://127.0.0.1:{server.server_port}",
+        AGY_LLM_GATEWAY_API_KEY="probe",
+        AGY_LLM_GATEWAY_WIRE_PROTOCOL="genai",
+        AGY_LLM_GATEWAY_MODELS="gemini-4-hydrogen-high",
+        AGY_CACHE_MAX_TOUCHES="12",
+    )
+    argv = [str(binary), f"--app_data_dir={_state_subdir(state)}", "--settings", json.dumps(settings)]
+    proc, q, raw, stop = _spawn_pty(argv, work, env)
+    screen = Screen()
+    bg_reply = ["\x1b]11;rgb:0000/0000/0000\x1b\\"]
+    osc_count = [0]
+
+    def pump(seconds: float) -> None:
+        deadline = time.time() + seconds
+        while True:
+            remain = deadline - time.time()
+            if remain <= 0:
+                return
+            try:
+                chunk = q.get(timeout=remain)          # str; 事件驱动, 无轮询
+            except queue.Empty:
+                return
+            if chunk is None:
+                return
+            if chunk.startswith("<READ_ERROR:"):
+                raise RuntimeError(chunk)
+            if "\x1b]11;?" in chunk:
+                osc_count[0] += 1
+                proc.write(bg_reply[0])
+            if "\x1b[c" in chunk or "\x1b[0c" in chunk:
+                proc.write("\x1b[?62;22c")
+            if "\x1b[6n" in chunk:
+                proc.write(f"\x1b[{screen.row + 1};{min(screen.col, COLS - 1) + 1}R")
+            screen.feed(chunk)
+
+    try:
+        pump(4.0)
+        for _ in range(4):
+            dump = screen.dump()
+            if any(k in dump for k in ("Do you trust", "Done", "Continue", "Next", "Accept", "Theme")):
+                proc.write("\r")
+                pump(1.0)
+            else:
+                break
+        # Turn 1: verbosity=high + /thinking off -> folded 1-line summary (no body, no token count)
+        proc.write("first\r")
+        pump(3.5)
+        turn1_dump = screen.dump()
+
+        # Switch to /thinking on and run Turn 2 -> expanded body + closing header with 25 tokens
+        proc.write("/thinking on\r")
+        pump(1.0)
+        proc.write("second\r")
+        pump(3.5)
+        turn2_dump = screen.dump()
+
+        # DEC Mode 2031 live dark -> light switch
+        osc_before = osc_count[0]
+        bg_reply[0] = "\x1b]11;rgb:ffff/ffff/ffff\x1b\\"
+        proc.write("\x1b[?997;2n")
+        pump(1.5)
+        light_dump = screen.dump()
+        osc_after = osc_count[0]
+
+        # /context shows native Auto-compact override from AGY_CLI_AUTO_COMPACT_OVERRIDE=512K
+        proc.write("/context\r")
+        pump(2.0)
+        context_dump = screen.dump()
+    finally:
+        stop.set()
+        try:
+            proc.terminate(force=True)
+        except (OSError, EOFError):
+            pass
+        server.shutdown()
+        server.server_close()
+        raw_text = raw.decode("utf-8", errors="replace")
+        sl_lines = [json.loads(l) for l in sl_log.read_text().splitlines() if l.strip()] if sl_log.exists() else []
+        shutil.rmtree(root, ignore_errors=True)
+
+    failures: list[str] = []
+    main_reqs = [b for p, b in reqs if "streamGenerateContent" in p and len(json.dumps(b)) >= 12000]
+    if not main_reqs or not all(b.get("sessionId") for b in main_reqs):
+        failures.append(f"SessionId missing on gateway request(s) ({len(main_reqs)} reqs)")
+    ka_vals = [j["cache_keepalive"] for j in sl_lines if j.get("cache_keepalive")]
+    if not ka_vals:
+        failures.append("StatusLineData.cache_keepalive missing")
+    else:
+        v = ka_vals[-1]
+        ts, touches, left, st = v & 0x3FFFFFFFF, (v >> 34) & 0xFF, (v >> 42) & 0xFF, (v >> 50) & 0x3
+        if not (st == 1 and left == 12 and touches == 0 and ts > 1_700_000_000):
+            failures.append(f"unexpected cache_keepalive=(state={st}, left={left}, touches={touches}, ts={ts})")
+    if not any(j.get("context_window", {}).get("context_window_size", 0) >= 1_000_000 for j in sl_lines):
+        failures.append("StatusLineData context_window_size < 1M")
+    if "Auto-compact at 512" not in context_dump or "AGY_CLI_AUTO_COMPACT_OVERRIDE=512K" not in context_dump:
+        failures.append("/context missing native Auto-compact 512K override row")
+    if "\x1b[?2031h" not in raw_text or osc_after <= osc_before or "bg=237" not in turn1_dump or "bg=254" not in light_dump:
+        _h = "\x1b[?2031h" in raw_text
+        _d = "bg=237" in turn1_dump
+        _l = "bg=254" in light_dump
+        failures.append(f"DEC 2031 switch failed (2031h={_h}, osc={osc_before}->{osc_after}, dark237={_d}, light254={_l})")
+    if "∴ Thought for" not in turn1_dump or "Checking probe" not in turn1_dump or "Hidden while folded." in turn1_dump or "25 tokens" in turn1_dump:
+        failures.append("high + /thinking off did not fold to 1-line title without token count")
+    if "Expanded body text." not in turn2_dump or "25 tokens" not in turn2_dump:
+        failures.append("high + /thinking on did not expand thought body with token count")
+    dark_plain_ok = ("#d0d0d0]'light_code_probe'" in turn2_dump or "fg=252]'light_code_probe'" in turn2_dump)
+    light_plain_fixed = (
+        "light_code_probe" in light_dump
+        and "#d0d0d0]'light_code_probe'" not in light_dump
+        and "fg=252]'light_code_probe'" not in light_dump
+    )
+    light_py_ok = ("#cf222e]'def'" in light_dump or "fg=160]'def'" in light_dump)
+    if not (dark_plain_ok and light_plain_fixed and light_py_ok):
+        failures.append(
+            f"adaptive light code theme failed (dark_native={dark_plain_ok}, light_plain={light_plain_fixed}, light_py={light_py_ok})"
+        )
+
+    if failures:
+        return False, "; ".join(failures)
+    return True, "SessionId, keepalive(state=1,left=12), 512K auto-compact, DEC 2031 (237->254 + light code), /thinking off|on orthogonal"
+
+
+def rehearse(stock: Path | None, old: Path | None, workdir: Path | None, no_tui: bool) -> int:
+    """Rehearse an upgrade on copies and report, step by step, whether the patch still holds."""
+    report: list[tuple[str, str, str]] = []
+
+    def step(name: str, verdict: str, detail: str) -> None:
+        report.append((name, verdict, detail))
+        print(f"\n== {name}: {verdict}  {detail}", flush=True)
+
+    def finish() -> int:
+        print("\n" + "=" * 100)
+        for name, verdict, detail in report:
+            print(f"{verdict:6s} {name:18s} {detail[:160]}")
+        bad = [v for _, v, _ in report if v in ("FAIL", "REVIEW")]
+        to_read = sum(v == "READ" for _, v, _ in report)
+        print("=" * 100 + f"\ncopies kept in {workdir}")
+        if not bad:
+            print("The patch holds" + (f"; {to_read} step(s) marked READ show what upstream changed." if to_read else ".") + " To upgrade: README.md §3.")
+        return 1 if bad else 0
+
+    old = old or patch_agy.backup_path_for(DEFAULT_BINARY)
+    if not old.exists():
+        raise SystemExit(f"{old} is missing: give the previous release's clean binary with --old")
+    workdir = workdir or Path(tempfile.mkdtemp(prefix="agy-rehearsal-"))
+    if stock is None:
+        fetch = subprocess.run([sys.executable, "-I", str(capture_prompt.REPO / "check_agy_update.py"), "--fetch", str(workdir / "release")],
+                               capture_output=True, text=True)
+        print(fetch.stdout.strip())
+        if fetch.returncode == 0:  # up to date: nothing to rehearse
+            shutil.rmtree(workdir, ignore_errors=True)
+            return 0
+        unpacked = re.search(r"^Verified and unpacked: (.+)$", fetch.stdout, re.M)
+        if fetch.returncode != 1 or not unpacked:
+            raise SystemExit(f"check_agy_update.py failed: {fetch.stderr.strip()}")
+        stock = Path(unpacked.group(1))
+    new_bin, new_orig, version = _stage(stock, workdir / "new")
+    old_bin, old_orig, old_version = _stage(old, workdir / "old")
+    print(f"rehearsing v{old_version} -> v{version} in {workdir}")
+
+    # 1. What upstream ships. A site whose behavior the release now has should retire, even if it still resolves.
+    print(f"\n-- wire, stock v{version}")
+    stock_wire = run_wire(new_orig, WIRE_MODELS)
+    rejected = [m for m, v in stock_wire.items() if v.startswith("FAILED")]
+    step("stock wire", "ok" if not rejected else "READ", f"{len(stock_wire) - len(rejected)} of {len(stock_wire)} picker IDs are built in" + (f"; not: {', '.join(rejected)}" if rejected else ""))
+
+    # 2. Templates and the rendered prompt.
+    verdict, detail = _scaffold_templates(new_orig, version, old_version)
+    step("templates", verdict, detail)
+    if verdict == "ok":
+        step("stock prompt", *_stock_prompt(new_orig, version, old_orig, old_version))
+
+    # 3. Every resolver, so that one moved anchor does not hide the rest.
+    new_data, old_data = new_orig.read_bytes(), old_orig.read_bytes()
+    new_groups = patch_agy.resolve_site_groups(new_data, version, strict=True)
+    old_groups = patch_agy.resolve_site_groups(old_data, old_version, strict=True)
+    broken = 0
+    print(f"\n-- sites by group, v{old_version} -> v{version}")
+    for name, result in new_groups.items():
+        before = old_groups.get(name)
+        was = "failed" if isinstance(before, Exception) else str(len(before or ()))
+        if isinstance(result, Exception):
+            broken += 1
+            print(f"  RE-AUTHOR  {name:20s} {was:>3} -> ?   {type(result).__name__}: {result}")
+        else:
+            dirty = [s.name for s in result if patch_agy.site_state(new_data, s) != "unpatched"]
+            broken += bool(dirty)
+            verdict = "RE-AUTHOR" if dirty else "retired" if was not in ("0", "failed") and not result else "keep"
+            print(f"  {verdict:10s} {name:20s} {was:>3} -> {len(result):<3}" + (f" stock bytes unknown at: {dirty[0]}" if dirty else ""))
+    if broken:
+        step("resolve", "FAIL", f"{broken} group(s) to re-author; read references/context-window-patch.md §5 first")
+        return finish()
+    sites = patch_agy.resolve_patch_sites(new_data, version, strict=True)
+    step("resolve", "ok", f"{len(sites)} sites resolve on the clean v{version}")
+
+    # 4. Stock code that moved: the review that --status cannot do.
+    print(f"\n-- sites, v{old_version} -> v{version}")
+    flagged = compare_sites(old_orig, new_orig)
+    unreviewed = patch_agy.unreviewed_shapes(new_data, sites)
+    if unreviewed:
+        step("stock shapes", "REVIEW", f"{len(unreviewed)} site(s) show stock code of a new shape: {'; '.join(unreviewed)}. "
+             f"Read them above and in a disassembly, then: patch_agy.py --accept-shapes --binary {new_bin}, and rehearse again with --stock {new_orig} --dir {workdir}")
+        return finish()
+    step("stock shapes", "ok", f"every code site has a reviewed shape; {flagged} differ from v{old_version} only in a frame slot, field or address (listed above)")
+
+    # 5. Patch the copy.
+    patch_agy.apply_patch(new_bin)
+    state = patch_agy.inspect_binary(new_bin)[0]
+    signed = subprocess.run(["codesign", "-v", str(new_bin)], capture_output=True).returncode == 0
+    runs = subprocess.run([str(new_bin), "--version"], capture_output=True, text=True).stdout.strip() == version
+    step("apply", "ok" if state == "patched" and signed and runs else "FAIL", f"state {state}, signature {'valid' if signed else 'INVALID'}, {'runs' if runs else 'DOES NOT RUN'}")
+    if report[-1][1] != "ok":
+        return finish()
+
+    # 6. The patched copy, as it is used.
+    print(f"\n-- wire, patched v{version}")
+    patched_wire = run_wire(new_bin, WIRE_MODELS)
+    rejected = [m for m, v in patched_wire.items() if v.startswith("FAILED")]
+    differs = [m for m in WIRE_MODELS if patched_wire[m] != stock_wire[m]]
+    step("patched wire", "FAIL" if rejected else "ok",
+         f"rejected: {', '.join(rejected)}" if rejected else
+         "every picker ID sends a request" + (f"; the patch changes: {', '.join(differs)}" if differs else ", the same as stock"))
+
+    if no_tui:
+        step("screens", "skip", "--no-tui")
+        return finish()
+    try:
+        patch_agy.apply_patch(old_bin)
+        settings = {"modelProvider": "gemini", "model": "Gemini 4 Hydrogen (High)", "showTips": False}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_old = pool.submit(run_tui, old_bin, workdir / "screens-old", settings)
+            f_new = pool.submit(run_tui, new_bin, workdir / "screens-new", settings)
+            f_old.result()
+            f_new.result()
+    except OSError as exc:
+        step("screens", "skip", f"no pty ({exc}); run outside the sandbox")
+        return finish()
+    print(f"\n-- screens, patched v{old_version} -> patched v{version}")
+    changed = diff_snapshots(workdir / "screens-old", workdir / "screens-new")
+    step("screens", "READ" if changed else "ok",
+         f"{changed} screen(s) differ from patched v{old_version} (above): tell upstream's changes from ours" if changed else f"identical to patched v{old_version}")
+    live_ok, live_detail = run_live_probe(new_bin)
+    step("live probe", "ok" if live_ok else "FAIL", live_detail)
+    return finish()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="command", required=True)
+    wire = sub.add_parser("wire", help="the request each model ID sends")
+    wire.add_argument("models", nargs="*", default=WIRE_MODELS)
+    wire.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
+    tui = sub.add_parser("tui", help="screen snapshots of a canned session")
+    tui.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
+    tui.add_argument("--out", type=Path, help="snapshot directory (default: .cache/probe/v<version>)")
+    tui.add_argument("--against", type=Path, help="diff the snapshots against this earlier run")
+    tui.add_argument("--settings", type=json.loads, default={}, help="extra settings.json keys, as JSON")
+    live = sub.add_parser("live", help="verify SessionId, keepalive telemetry, DEC 2031, and /thinking orthogonality")
+    live.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
+    reh = sub.add_parser("rehearse", help="rehearse an upgrade on copies: fetch, resolve, patch, probe")
+    reh.add_argument("--stock", type=Path, help="a clean binary of the new release (default: fetch it if one is newer)")
+    reh.add_argument("--old", type=Path, help="the clean binary to compare with (default: the installed version's .orig)")
+    reh.add_argument("--dir", type=Path, help="working directory for the copies (default: a new temp dir)")
+    reh.add_argument("--no-tui", action="store_true", help="skip the screen probe (it needs a pty)")
+    sites = sub.add_parser("sites", help="compare every patch site of two clean binaries")
+    sites.add_argument("old", type=Path)
+    sites.add_argument("new", type=Path)
+    args = ap.parse_args()
+
+    if args.command == "wire":
+        return 1 if any(v.startswith("FAILED") for v in run_wire(args.binary, args.models).values()) else 0
+    if args.command == "live":
+        ok, detail = run_live_probe(args.binary)
+        print(("ok: " if ok else "FAIL: ") + detail)
+        return 0 if ok else 1
+    if args.command == "rehearse":
+        return rehearse(args.stock, args.old, args.dir, args.no_tui)
+    if args.command == "sites":
+        compare_sites(args.old, args.new)
+        return 0
+    version = subprocess.run([str(args.binary), "--version"], capture_output=True, text=True).stdout.strip()
+    out = args.out or capture_prompt.REPO / ".cache/probe" / f"v{version}"
+    settings = {"modelProvider": "gemini", "model": "Gemini 4 Hydrogen (High)", "showTips": False, **args.settings}
+    run_tui(args.binary, out, settings)
+    print(f"wrote {out}")
+    return 1 if args.against and diff_snapshots(args.against, out) else 0
+
 
 if __name__ == "__main__":
-    stock, patched, outdir = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
-    print(f"mode={'fast' if FAST else 'normal'}, mock={THINK_GAP}s gap", flush=True)
-    print("stock TUI...", flush=True); run_tui(stock, outdir / "stock", free_port())
-    print("patched TUI...", flush=True); run_tui(patched, outdir / "patched", free_port())
-    print("done, diff:", flush=True); diff_snapshots(outdir)
-    evidence(outdir)
+    sys.exit(main())
