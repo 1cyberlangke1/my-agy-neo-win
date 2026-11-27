@@ -114,6 +114,22 @@ apply 时会生成 `<exe>.tplbak` 整文件备份，revert 从它恢复（字节
 | `sites_diff_win.py <stock> <patched>` | 同版本 stock/patched 只改补丁字节、周边零漂移 | 70 站点 0 漂移 |
 | `probe_agy_win.py <stock> <patched> <dir>` | TUI 屏幕快照 diff（本地 mock Gemini + pywinpty） | 实测可见差异：`> hello` 的 `───` 横线与空输入框行消失（`render_user_prompt_no_rule_25` + sticky header 单行），`▸ Thought` 行两侧一致 |
 | `wire_agy_win.py <stock> <patched>` | `--print` 请求体 diff（本地 recorder） | 规范化后 system prompt 长度相同，差异仅运行噪音（临时目录/UUID） |
+| `probe_agy_win.py live --binary <exe>` | 原作者语义验证：SessionId / keepalive telemetry / DEC 2031 / /thinking 折叠 / 浅色代码主题 | 已跑通；补丁后 exe 报告**真实缺失**（见下） |
+
+**`live` 探针实测补丁后 exe 的真实缺失（证据化待办）**：
+```
+FAIL: StatusLineData.cache_keepalive missing;
+      DEC 2031 switch failed (2031h=True, osc=1->1, dark237=False, light254=False);
+      high + /thinking off did not fold to 1-line title without token count;
+      adaptive light code theme failed
+```
+`context_window_size>=1M` 未报错 → statusline 确在 Windows 运行并采集到数据，故以上是**真的未实现站点**：
+1. keepalive telemetry（`StatusLineData.CacheKeepalive` 字段）——需 cave leaf 计算打包值 + statusline 字段映射
+2. DEC 2031 实时明暗用户栏（dark237/light254）——需 Site #34 极性机制
+3. `/thinking` 折叠（`stepContent` #54 系列）
+4. 自适应浅色代码主题（#58c/#58d，依赖 Site #34）
+
+第 2、4 项共同根：x64 `SetTerminalBackground` 把极性写进堆结构 `[rax+0x3f]`（`mallocgcSmall 0x50`），**无固定可写字节**；需在 x64 上注入固定地址极性机制才能实现。
 
 **证据边界（如实标注）**：
 - 机械层（probe/sites_diff）：只证明"改到了指定字节且未误伤周边"，**不等于语义正确**
