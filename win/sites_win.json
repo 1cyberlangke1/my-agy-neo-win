@@ -500,6 +500,30 @@
       "note": "#48a render.renderCommandOutput -> 肘部改用回复样式 Styles[+0x510](stock 借 Styles[0], 自 #21 后有用户条背景变灰块); x64 里把肘部 Style 拷贝源 lea rdx,[rsp+0x11c50] 改成 [rsp+0x12160](=+0x510)"
     },
     {
+      "id": "command_elbow_48c_line_style",
+      "symbol": "renderOutputLines",
+      "strategy": "replace_bytes",
+      "func_off": "0x4d6",
+      "original": "488db424a00b0000",
+      "patched": "488db42490060000",
+      "verify_after": "bf0a000000",
+      "verify_after_off": 8,
+      "domain": "command-elbow",
+      "note": "#48c render.renderOutputLines 第一个肘部 -> 改用该行自己的 lineStyle(上游 rol_line = 首个栈参数); x64 把 Style 拷贝源 lea rsi,[rsp+0xba0](第 3 个 Style 参数) 改成 [rsp+0x690](第 1 个)"
+    },
+    {
+      "id": "command_elbow_48d_line_style",
+      "symbol": "renderOutputLines",
+      "strategy": "replace_bytes",
+      "func_off": "0x78d",
+      "original": "488db424a00b0000",
+      "patched": "488db42490060000",
+      "verify_after": "bf0a000000",
+      "verify_after_off": 8,
+      "domain": "command-elbow",
+      "note": "#48d render.renderOutputLines 第二个肘部 -> 同 #48c 改用 lineStyle"
+    },
+    {
       "id": "command_elbow_48b_reply_style",
       "symbol": "renderStyledLines",
       "strategy": "replace_bytes",
