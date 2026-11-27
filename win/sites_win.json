@@ -428,6 +428,18 @@
       "note": "Site #50j: pendingLineView test sil,sil; je 0x3f8c3d4 (sil==0跳timer路径) 改为 2×NOP, 无条件落入空串快路径(xor ebx,ebx; xor eax,eax; jmp 0x3f8c48a), 抑制 activityPhaseTimer.elapsed 每阶段 shimmer(Thinking... 5s), 只保留 turn-wide aside; 对齐上游 NOP tbz gate; ⚠️先前误改成eb09(jmp强制走timer路径,语义相反)已修正为9090; 锚点含12B前缀+test sil,sil 全局唯一@0x3f8c3ba 不含被改字节"
     },
     {
+      "id": "pending_frame_single_space_49i",
+      "symbol": "pendingLineView",
+      "strategy": "replace_bytes",
+      "func_off": "0x456",
+      "original": "be01000000",
+      "patched": "31f6909090",
+      "verify_after": "0f1f440000",
+      "verify_after_off": 5,
+      "domain": "pending-line",
+      "note": "Site #49i: pendingLineView 给帧再补一个 \" \", 而帧本身已带一个空格 => 两个空格。x64 里该处是 concatstring2(buf=nil, a0=帧, a1=(\" \",1)): lea rdi,\" \" + mov esi,1。把第二串长度改 0(xor esi,esi)后 concat 原样返回帧, 与上游 mov x4,xzr 等价; 只动 a1 长度寄存器, 不碰指针与栈映射。"
+    },
+    {
       "id": "site34_cave",
       "strategy": "site34_cave",
       "domain": "palette-typography",
