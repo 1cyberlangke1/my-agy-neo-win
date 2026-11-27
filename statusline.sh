@@ -568,7 +568,7 @@ if [[ -n "$VCS_DIR" && -d "$VCS_DIR" ]]; then
     if (( ! TRANSCRIPT_UPDATED && DELTA_OUT == 0 )) && [[ "$VCS_TS" == <-> ]] && (( NOW_SEC - VCS_TS < 2 )) && [[ "$VCS_CWD" == "$VCS_DIR" ]]; then
       DIRTY="$VCS_DIRTY"
     else
-      if [[ -n "$(/usr/bin/git -C "$VCS_DIR" --no-optional-locks status --porcelain --ignore-submodules=dirty 2>/dev/null)" ]]; then
+      if [[ -n "$(git -C "$VCS_DIR" --no-optional-locks status --porcelain --ignore-submodules=dirty 2>/dev/null)" ]]; then
         DIRTY="true"
       else
         DIRTY="false"

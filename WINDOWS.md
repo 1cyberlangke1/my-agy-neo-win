@@ -16,12 +16,14 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 ## 2. 前置依赖安装（关键）
 
 `title.sh` / `statusline.sh` 是 zsh 脚本，依赖 `zsh`、`jq`、`git`、`tail`、`sed`、`grep`。
-Windows 上用 MSYS2 一次装齐，**然后原样跑上游脚本**：
+Windows 上用 MSYS2 装 zsh/jq/tail/sed/grep，**git 用已装的 Git for Windows**（不要装 MSYS2 的 git，
+否则它会在 PATH 中抢占 `git.exe`，导致提交身份/行尾误判），然后原样跑上游脚本：
 
 ```powershell
 # 若系统无 MSYS2，先安装（默认路径 C:\msys64），然后：
 & C:\msys64\usr\bin\pacman.exe -Sy
-& C:\msys64\usr\bin\pacman.exe -S zsh jq git --noconfirm
+& C:\msys64\usr\bin\pacman.exe -S zsh jq --noconfirm
+# git 用 Git for Windows（C:\Program Files\Git\cmd\git.exe，已在 PATH）
 ```
 
 装完确认：
@@ -29,7 +31,11 @@ Windows 上用 MSYS2 一次装齐，**然后原样跑上游脚本**：
 ```powershell
 & C:\msys64\usr\bin\zsh.exe --version   # zsh 5.9.2
 & C:\msys64\usr\bin\jq.exe --version    # jq-1.8.2
+git --version                          # git version 2.55.0.windows.3
 ```
+
+> 注意：`statusline.sh` 的分支脏检测已从硬编码 `/usr/bin/git` 改为 PATH 里的 `git`，
+> 以便同时兼容 macOS 与 Git for Windows。
 
 > 三个脚本在 zsh 下 `zsh -n` 语法检查全部通过；喂 StatusLineData JSON 实测：
 > `title.sh` 输出 `✦ agy-neo ⋅ Fix the bug`，`statusline.sh` 输出完整 truecolor powerline
