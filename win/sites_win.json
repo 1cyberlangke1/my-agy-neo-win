@@ -599,6 +599,12 @@
       "verify_after_off": 81,
       "domain": "tui-styles",
       "note": "Site #49l: 短文本的跑马灯也来回摆。stock 短路径把 (now/step) % (n+w+6) 单向绕一圈; 让它在进长路径之前把 longStep 换成 step(`mov rdi,rcx; jmp +0x71`), 复用它已有的三角波(P=2(n+w+5), p=t%P, min(p,P-p)), 与上游把两条分支并到同一个尾巴等价"
+    },
+    {
+      "id": "site49_breathe",
+      "strategy": "site49_breathe",
+      "domain": "palette-typography",
+      "note": "#49a-c/#49e/#49f 会呼吸的 Gemini 星(24 帧真彩, 落已停用的 halloween.paint + 万圣节 logo 表 + spinner slice)、色带 5 色表原地替换、renderPendingLight 永远走主题渐变路径"
     }
   ]
 }

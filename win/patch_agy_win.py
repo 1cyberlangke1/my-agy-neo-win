@@ -2150,6 +2150,208 @@ def _find_fn_padding(data: bytes, end_fo: int, need: int, back: int = 0x100) -> 
     return runs[-1][0]
 
 
+# 呼吸星的 24 帧(上游 SPINNER_BREATH 原样): (字形, 亮度: 0.5=蓝本身, 越接近 1 越白/0 越暗; 色相: 0 蓝 1 紫)
+SPINNER_BREATH = (
+    ("∙", .20, 0), ("∙", .30, 0), ("⋅", .40, .1), ("⋅", .50, .2), ("✦", .60, .4), ("✦", .80, .7),
+    ("✦", 1.0, 1.0), ("✦", .85, .8), ("✦", .70, .5), ("✦", .60, .2), *(("✦", .50, 0),) * 10,
+    ("✦", .40, 0), ("⋅", .35, 0), ("∙", .25, 0), ("∙", .20, 0),
+)
+SPINNER_STOCK = "⣾ ⣷ ⣯ ⣟ ⡿ ⢿ ⣻ ⣽ ".encode()
+GEMINI_BLUE, GEMINI_PURPLE = 0x4796E3, 0x9177C7
+# 色带, 从拖尾到前缘: 浅蓝、峰上的淡紫、领头的紫(暗底 / 亮底两套, 与上游同一组十六进制)
+GEMINI_BAND_DARK = ("#8CBDF0", "#B4C4F4", "#D9CDF5", "#C2AEEA", "#A48FD6")
+GEMINI_BAND_LIGHT = ("#2F6FBF", "#4A62C2", "#6553BD", "#7A4DB5", "#8A5CB8")
+_BAND_DARK_STOCK = "#FF7518#E66F4B#CD697F#B463B2#9B5DE5".encode()   # 暗底原表(= 万圣节橙紫)
+_BAND_LIGHT_STOCK = "#C2410C#AD3B3F#983573#822EA6#6D28D9".encode()  # 亮底原表
+
+
+def _breath_frame(glyph: str, light: float, hue: float) -> bytes:
+    """一帧的真彩转义串(上游 _breath_frame 的逐字翻译)。
+
+    input=字形/亮度/色相; output=ESC[38;2;r;g;bm<glyph>ESC[m + 空格;
+    预期=亮度 0.5 就是 Gemini 蓝本身, 往上混白、往下混黑, 色相在蓝→紫之间插值。
+    """
+    def mix(a, b, t):
+        return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+    def rgb(h):
+        return ((h >> 16) & 255, (h >> 8) & 255, h & 255)
+
+    tone = mix(rgb(GEMINI_BLUE), rgb(GEMINI_PURPLE), hue)
+    r, g, b = (mix((0, 0, 0), tone, light / 0.5) if light < 0.5
+               else mix(tone, (255, 255, 255), (light - 0.5) * 0.9))
+    return f"\x1b[38;2;{r};{g};{b}m{glyph}\x1b[m ".encode()
+
+
+def _resolve_site49(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """#49a/#49b/#49c/#49e/#49f: 会呼吸的 Gemini 星 + 色带 + 待办行按万圣节主题上色。
+
+    input=PE 字节 + 符号表; output=[(站点, fo, 字节)] ×6;
+    预期=(与上游同构, 平台字节不同):
+      #49a 24 帧真彩串落进已停用的 halloween.paint(#49d 之后不可达, 只当只读数据);
+      #49b 万圣节的两张 14 行 logo 表(28 槽, 相邻) 前 24 槽改成帧表;
+      #49c spinner 的 []string 头改指该表, len=cap=24(PE 的指针槽有 base reloc, 加载时会被搬);
+      #49e 两张 5 色十六进制表原地等长替换(每串 7 字节, 全局唯一);
+      #49f renderPendingLight 的主题门(test r15,r15; je stock) 改成直接塞万圣节的
+           (itab, &值) 再跳回实参搬移, 等于"永远走主题的渐变路径"。
+    """
+    import re
+
+    IB = _IMAGE_BASE
+    secs = pe_backend.parse_pe_sections(data)
+    rva = lambda fo: pe_backend.file_off_to_rva(secs, fo)
+    va = lambda fo: IB + rva(fo)
+    dat = next((s for s in secs if s.name == ".data"), None)
+    if dat is None:
+        raise PatchError("[site49] 缺少 .data 段")
+    dlo, dhi = dat.raw_ptr, dat.raw_ptr + dat.raw_size
+
+    def find_all(pat: bytes, lo: int, hi: int) -> list[int]:
+        out, pos = [], lo
+        while True:
+            i = data.find(pat, pos, hi)
+            if i < 0:
+                return out
+            out.append(i)
+            pos = i + 1
+
+    # ---- #49a 帧串(去重后)放进 halloween.paint ----
+    paint_lo, paint_hi = funcs["halloweenPaint"]
+    frames = [_breath_frame(*f) for f in SPINNER_BREATH]
+    uniq = list(dict.fromkeys(frames))
+    offs: dict[bytes, int] = {}
+    body = b""
+    for s in uniq:
+        offs[s] = len(body)
+        body += s
+    blob = b"F49\x01" + body
+    if len(blob) > paint_hi - paint_lo:
+        raise PatchError(f"[site49] halloween.paint 只有 {paint_hi - paint_lo}B, 帧串要 {len(blob)}B")
+
+    # ---- #49b logo 表: 从 halloween.init 里找两个 (ptr,14,14) 头, 表相邻 ----
+    headers: set[tuple[int, int]] = set()
+    for fo, ins in _disasm_at(data, *funcs["halloweenInit"]):
+        if "rip" not in ins.op_str:
+            continue
+        m = re.search(r"\[rip \+ (0x[0-9a-f]+)\]", ins.op_str)
+        if not m:
+            continue
+        tgt = IB + fo + ins.size + 0xA00 + int(m.group(1), 16)
+        hf = pe_backend.rva_to_file_off(secs, tgt - IB)
+        if hf is None:
+            continue
+        p, n, c = struct.unpack_from("<QQQ", data, hf)
+        if n == 14 and c == 14:
+            headers.add((hf, p))
+    rows = sorted(headers, key=lambda x: x[1])
+    if len(rows) != 2 or rows[0][1] + 16 * 14 != rows[1][1]:
+        raise PatchError(f"[site49] halloween.init 里期望两张相邻的 14 行 logo 表, 实得 {rows}")
+    table_rva = rows[0][1] - IB
+    table_fo = pe_backend.rva_to_file_off(secs, table_rva)
+    if table_fo is None:
+        raise PatchError("[site49] logo 表不在任何段里")
+
+    frame_ptrs = [va(paint_lo + 4 + offs[s]) for s in frames]
+    table_patch = b"".join(struct.pack("<QQ", p, len(s)) for p, s in zip(frame_ptrs, frames))
+    if len(table_patch) > 16 * 28:
+        raise PatchError("[site49] 帧表超过 28 槽")
+
+    # ---- #49c spinner 的 []string 头 ----
+    run_fo = data.find(SPINNER_STOCK)
+    if run_fo < 0:
+        raise PatchError("[site49] 找不到 stock 的盲文 spinner 串")
+    first_slot = struct.pack("<QQ", va(run_fo), 4)
+    slot_hits = find_all(first_slot, dlo, dhi)
+    if len(slot_hits) != 1:
+        raise PatchError(f"[site49] braille 帧表首槽命中 {len(slot_hits)} 处")
+    stock_table_fo = slot_hits[0]
+    hdr_stock = struct.pack("<QQQ", va(stock_table_fo), 8, 8)
+    hdr_patch = struct.pack("<QQQ", va(table_fo), len(frames), len(frames))
+    hdr_fo = None
+    for pat in (hdr_stock, hdr_patch):
+        hits = find_all(pat, dlo, dhi)
+        if len(hits) == 1:
+            hdr_fo = hits[0]
+            break
+        if len(hits) > 1:
+            raise PatchError(f"[site49] spinner 头命中 {len(hits)} 处")
+    if hdr_fo is None:
+        raise PatchError("[site49] 找不到 spinner 帧 slice 头(stock 或已补丁形态)")
+
+    # ---- #49e 两张 5 色表: 原地等长替换 ----
+    band_dark = "".join(GEMINI_BAND_DARK).encode()
+    band_light = "".join(GEMINI_BAND_LIGHT).encode()
+    bands: list[tuple[dict, int, bytes]] = []
+    for tag, stock, new in (("dark", _BAND_DARK_STOCK, band_dark),
+                            ("light", _BAND_LIGHT_STOCK, band_light)):
+        hits = find_all(stock, 0, len(data)) + find_all(new, 0, len(data))
+        hits = sorted(set(hits))
+        if len(hits) != 1:
+            raise PatchError(f"[site49] {tag} 色带表命中 {len(hits)} 处(期望 1)")
+        bands.append(({"id": f"site49_band_{tag}", "domain": "palette-typography",
+                       "note": f"万圣节 running-light 的 5 色表({tag} 底) -> Gemini 色带"},
+                      hits[0], new))
+
+    # ---- #49f 主题门: 直接塞万圣节的 (itab, &值) ----
+    if "renderPendingLight" not in funcs or "halloweenInit0" not in funcs:
+        raise PatchError("[site49] 缺少 renderPendingLight / halloween.init.0")
+    rp_lo, rp_hi = funcs["renderPendingLight"]
+    gate_stock = bytes.fromhex("4d85ff7422")          # test r15,r15; je stock
+    gate_hits = find_all(gate_stock, rp_lo, rp_hi)
+    if len(gate_hits) == 1:
+        gate_fo = gate_hits[0]
+    elif not gate_hits and data[rp_lo + 0x36E] == 0xE9:
+        gate_fo = rp_lo + 0x36E
+    else:
+        raise PatchError(f"[site49] renderPendingLight 主题门命中 {len(gate_hits)} 处")
+
+    itab_va = value_va = None
+    for fo, ins in _disasm_at(data, *funcs["halloweenInit0"]):
+        if ins.mnemonic != "lea" or "rip" not in ins.op_str:
+            continue
+        tgt = IB + fo + ins.size + 0xA00 + int(re.search(r"\[rip \+ (0x[0-9a-f]+)\]", ins.op_str).group(1), 16)
+        if ins.op_str.startswith("rax"):
+            itab_va = tgt
+        elif ins.op_str.startswith("rbx"):
+            value_va = tgt
+    if itab_va is None or value_va is None:
+        raise PatchError("[site49] halloween.init.0 里找不到 theme.Register 的 (itab, 值)")
+
+    if data[gate_fo] == 0xE9:
+        # 已补丁: 门里的 jmp 直接指出桩位置(填充已被桩占用, 不能再靠 INT3 找)
+        stub_fo = gate_fo + 5 + struct.unpack_from("<i", data, gate_fo + 1)[0]
+        if not rp_hi - 0x100 <= stub_fo < rp_hi:
+            raise PatchError(f"[site49] 门里的桩位置越界: {hex(stub_fo)}")
+    else:
+        stub_fo = _find_fn_padding(data, rp_hi, 19)
+    s_rva = rva(stub_fo)
+    stub_patch = (b"\x4c\x8d\x3d" + struct.pack("<i", itab_va - IB - (s_rva + 7))   # lea r15,[rip+itab]
+                  + b"\x48\x8d\x15" + struct.pack("<i", value_va - IB - (s_rva + 14))  # lea rdx,[rip+&值]
+                  + b"\xe9" + struct.pack("<i", rva(gate_fo) + 5 - (s_rva + 19)))
+    if data[gate_fo] == 0xE9 and bytes(data[stub_fo:stub_fo + 19]) != stub_patch:
+        raise PatchError(f"[site49] 已补丁的桩字节与重算不一致@{hex(stub_fo)}")
+    gate_patch = b"\xe9" + struct.pack("<i", s_rva - (rva(gate_fo) + 5))
+
+    return [
+        ({"id": "site49_breathe_frames", "domain": "palette-typography",
+          "note": "24 帧真彩串(去重后)落进已停用的 halloween.paint, 只当只读数据"},
+         paint_lo, blob),
+        ({"id": "site49_logo_rows_to_frames", "domain": "palette-typography",
+          "note": "万圣节的两张 14 行 logo 表(28 槽, 相邻) -> 呼吸星的 24 帧表"},
+         table_fo, table_patch),
+        ({"id": "site49_spinner_slice", "domain": "palette-typography",
+          "note": "spinner 的 []string 头 -> 24 帧表(len=cap=24); 指针槽有 base reloc, 加载时会被搬"},
+         hdr_fo, hdr_patch),
+        bands[0], bands[1],
+        ({"id": "site49_theme_gate", "domain": "palette-typography",
+          "note": "renderPendingLight 的主题门 -> 直接塞万圣节主题, 永远走渐变路径"},
+         gate_fo, gate_patch),
+        ({"id": "site49_theme_gate_stub", "domain": "palette-typography",
+          "note": "门桩: lea r15,[itab]; lea rdx,[&值]; jmp 实参搬移"},
+         stub_fo, stub_patch),
+    ]
+
+
 def _resolve_site51(data: bytes, funcs: dict[str, tuple[int, int]],
                     cfg: dict) -> list[tuple[dict, int, bytes]]:
     """#51a-c: 没有下一步时, 若答案仍是空的, 就走"部分交付"那条路(把想了一半的步骤交出去)。
@@ -2506,6 +2708,8 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_site24(data, funcs))
         elif strategy == "site49k_blank_row":
             resolved.extend(_resolve_site49k(data, funcs, cfg))
+        elif strategy == "site49_breathe":
+            resolved.extend(_resolve_site49(data, funcs))
         elif strategy == "site51_stub":
             resolved.extend(_resolve_site51(data, funcs, cfg))
         elif strategy == "write_abs":

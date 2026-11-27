@@ -164,6 +164,27 @@
  "site34_setterminalbackground_redirect": [
   "de032db75910a90c"
  ],
+ "site49_band_dark": [
+  "570d21ccb477bde7"
+ ],
+ "site49_band_light": [
+  "656c80fbf5271180"
+ ],
+ "site49_breathe_frames": [
+  "8ea03f12660aa88b"
+ ],
+ "site49_logo_rows_to_frames": [
+  "8fb9a4d6682f0bee"
+ ],
+ "site49_spinner_slice": [
+  "e4a6a0577479b2b4"
+ ],
+ "site49_theme_gate": [
+  "98c4b7ee2e337591"
+ ],
+ "site49_theme_gate_stub": [
+  "25b0b99dd17341fd"
+ ],
  "site49j_pending_row_twice": [
   "cdd950855ef7f0ab"
  ],
