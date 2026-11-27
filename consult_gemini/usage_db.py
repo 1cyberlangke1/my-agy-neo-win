@@ -10,6 +10,8 @@ from __future__ import annotations
 import pathlib
 import sqlite3
 import struct
+
+from ._compat import sqlite_readonly_uri
 from dataclasses import dataclass
 
 
@@ -148,7 +150,7 @@ def get_max_gen_idx(db_path: pathlib.Path) -> int:
     if not db_path.exists():
         return -1
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+        conn = sqlite3.connect(sqlite_readonly_uri(db_path), uri=True, timeout=1.0)
         try:
             row = conn.execute("SELECT MAX(idx) FROM gen_metadata").fetchone()
             return int(row[0]) if row and row[0] is not None else -1
@@ -163,7 +165,7 @@ def read_turn_usage_since(db_path: pathlib.Path, after_idx: int) -> tuple[TurnUs
     if not db_path.exists():
         return None, after_idx
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+        conn = sqlite3.connect(sqlite_readonly_uri(db_path), uri=True, timeout=1.0)
         try:
             rows = conn.execute(
                 "SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC",

@@ -3,16 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import json
 import os
 import pathlib
-import signal
-import subprocess
 import sys
 import time
 from typing import Any, Callable
 
+from ._compat import (
+    IS_WINDOWS,
+    InstanceLock,
+    cleanup_addr,
+    hub_connect,
+    install_event_loop_policy,
+    install_stop_signals,
+    spawn_detached,
+    start_hub_server,
+)
 from .service import (
     ACP_APP_DATA_SUBDIR,
     CONSULT_MAX_SEC,
@@ -23,11 +30,15 @@ from .service import (
 
 HUB_IDLE_SHUTDOWN_SEC = float(os.environ.get("AGY_CONSULT_HUB_IDLE_SEC", "1800"))
 
+# Unix keeps the legacy `hub.sock` name; Windows uses `hub.addr` (a text file
+# holding the loopback port). The address-file abstraction hides the difference.
+_ADDR_NAME = "hub.addr" if IS_WINDOWS else "hub.sock"
+
 
 def hub_paths(gemini_dir: pathlib.Path = DEFAULT_GEMINI_DIR) -> tuple[pathlib.Path, pathlib.Path]:
     acp_dir = gemini_dir / ACP_APP_DATA_SUBDIR
     acp_dir.mkdir(parents=True, exist_ok=True)
-    return acp_dir / "hub.sock", acp_dir / "hub.lock"
+    return acp_dir / _ADDR_NAME, acp_dir / "hub.lock"
 
 
 class ConsultHubDaemon:
@@ -151,20 +162,8 @@ class ConsultHubDaemon:
                 break
 
     async def serve(self) -> None:
-        if self.sock_path.exists():
-            try:
-                self.sock_path.unlink()
-            except OSError:
-                pass
-        self._server = await asyncio.start_unix_server(
-            self.handle_client,
-            path=str(self.sock_path),
-            limit=64 * 1024 * 1024,
-        )
-        os.chmod(self.sock_path, 0o600)
-        loop = asyncio.get_running_loop()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, self._stop_event.set)
+        self._server = await start_hub_server(self.handle_client, self.sock_path)
+        install_stop_signals(self._stop_event)
         reaper = asyncio.create_task(self._reaper_loop())
         try:
             await self._stop_event.wait()
@@ -177,11 +176,7 @@ class ConsultHubDaemon:
             # Let those consults send their `session/cancel` while `agy acp` is still there to take it.
             if self._handlers:
                 await asyncio.wait(set(self._handlers), timeout=5.0)
-            if self.sock_path.exists():
-                try:
-                    self.sock_path.unlink()
-                except OSError:
-                    pass
+            cleanup_addr(self.sock_path)
             await self.service.shutdown()
 
 
@@ -189,7 +184,7 @@ async def _can_connect(sock_path: pathlib.Path) -> bool:
     if not sock_path.exists():
         return False
     try:
-        reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(str(sock_path)), timeout=1.5)
+        reader, writer = await asyncio.wait_for(hub_connect(sock_path), timeout=1.5)
         writer.write(b'{"op":"ping"}\n')
         await writer.drain()
         line = await asyncio.wait_for(reader.readline(), timeout=1.5)
@@ -206,33 +201,21 @@ async def ensure_hub_running() -> pathlib.Path:
     if await _can_connect(sock_path):
         return sock_path
 
-    lock_fd = open(lock_path, "w")
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    with InstanceLock(lock_path):
         if await _can_connect(sock_path):
             return sock_path
 
         pkg_root = str(pathlib.Path(__file__).resolve().parent.parent)
         env = dict(os.environ)
-        env["PYTHONPATH"] = f"{pkg_root}:{env.get('PYTHONPATH', '')}".rstrip(":")
-        subprocess.Popen(
-            [sys.executable, "-m", "consult_gemini.hub"],
-            cwd=pkg_root,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        sep = os.pathsep
+        env["PYTHONPATH"] = f"{pkg_root}{sep}{env.get('PYTHONPATH', '')}".rstrip(sep)
+        spawn_detached([sys.executable, "-m", "consult_gemini.hub"], cwd=pkg_root, env=env)
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
             if await _can_connect(sock_path):
                 return sock_path
             await asyncio.sleep(0.05)
         raise RuntimeError(f"Failed to start consult_gemini Hub daemon at {sock_path}")
-    finally:
-        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        lock_fd.close()
 
 
 async def call_hub_consult(
@@ -243,7 +226,7 @@ async def call_hub_consult(
 ) -> dict[str, Any]:
     """Send one `consult` request to the shared Hub daemon and stream progress events."""
     sock_path = await ensure_hub_running()
-    reader, writer = await asyncio.open_unix_connection(str(sock_path), limit=64 * 1024 * 1024)
+    reader, writer = await hub_connect(sock_path)
     try:
         resolved_cwd = normalize_cwd(arguments.get("cwd"), fallback_cwd=os.getcwd())
         payload = {"op": "consult", "client_id": str(os.getpid()), **arguments, "cwd": resolved_cwd}
@@ -277,7 +260,7 @@ async def notify_hub_client_exit() -> None:
     if not sock_path.exists():
         return
     try:
-        _, writer = await asyncio.wait_for(asyncio.open_unix_connection(str(sock_path)), timeout=1.0)
+        _, writer = await asyncio.wait_for(hub_connect(sock_path), timeout=1.0)
         payload = {"op": "client_exit", "client_id": str(os.getpid())}
         writer.write((json.dumps(payload) + "\n").encode("utf-8"))
         await writer.drain()
@@ -288,6 +271,7 @@ async def notify_hub_client_exit() -> None:
 
 
 def main() -> int:
+    install_event_loop_policy()
     try:
         asyncio.run(ConsultHubDaemon().serve())
     except KeyboardInterrupt:

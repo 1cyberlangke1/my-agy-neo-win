@@ -11,10 +11,11 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Callable
 
+from ._compat import default_agy_bin, link_or_copy_token, process_alive
 from .acp_client import AcpClient, AcpError, TurnCollector, detect_soft_error
 from .usage_db import TurnUsage, get_max_gen_idx, read_turn_usage_since
 
-DEFAULT_AGY_BIN = os.environ.get("AGY_BIN", str(pathlib.Path.home() / ".gemini/bin/agy"))
+DEFAULT_AGY_BIN = os.environ.get("AGY_BIN", default_agy_bin())
 DEFAULT_GEMINI_DIR = pathlib.Path(os.environ.get("AGY_GEMINI_DIR", pathlib.Path.home() / ".gemini"))
 ACP_APP_DATA_SUBDIR = "antigravity-acp"
 # A consult asks Gemini 4 Carbon unless the caller asks for Flash, at high effort unless it
@@ -129,10 +130,7 @@ def prepare_acp_app_data_dir(gemini_dir: pathlib.Path = DEFAULT_GEMINI_DIR) -> p
     src_token = cli_dir / "antigravity-oauth-token"
     dst_token = acp_dir / "antigravity-oauth-token"
     if src_token.exists() and not dst_token.exists():
-        try:
-            dst_token.symlink_to(src_token)
-        except OSError:
-            pass
+        link_or_copy_token(src_token, dst_token)
 
     settings_path = acp_dir / "settings.json"
     desired = {
@@ -254,12 +252,8 @@ class ConsultService:
         for s in idle:
             dead_owner = False
             if s.client_id.isdigit():
-                try:
-                    os.kill(int(s.client_id), 0)
-                except ProcessLookupError:
+                if not process_alive(int(s.client_id)):
                     dead_owner = True
-                except PermissionError:
-                    pass
             if dead_owner or (now - s.last_used) >= IDLE_SESSION_TTL_SEC:
                 to_close.append(s.session_id)
 

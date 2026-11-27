@@ -8,6 +8,7 @@ import sys
 import time
 from typing import Any
 
+from ._compat import install_event_loop_policy
 from .hub import call_hub_consult, notify_hub_client_exit
 
 DEFAULT_MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -278,6 +279,7 @@ class McpStdioServer:
 
 
 def main() -> int:
+    install_event_loop_policy()
     try:
         asyncio.run(McpStdioServer().run())
     except KeyboardInterrupt:
