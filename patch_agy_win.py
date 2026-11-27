@@ -260,6 +260,53 @@ def _resolve_mark_redirect(data: bytes, funcs: dict[str, tuple[int, int]]) -> li
     return sites
 
 
+def find_polarity_slot(data: bytes) -> tuple[int, int]:
+    """x64 等价于原作者 _halloween_logo_slices(...)[0][2]+23: 定位可写极性字节。
+    input=PE 字节; output=(文件偏移, VA); 预期=halloween.init 引用的两相邻 14 行死表, 首表 cap MSB 恒 0 可复用。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    IB = 0x140000000
+    data_sec = next((s for s in secs if s.name == ".data"), None)
+    if data_sec is None:
+        raise PatchError("找不到 .data 段")
+    # 1. .data 内 {ptr,14,14} 切片头(ptr 指向有效段内地址)
+    def valid_ptr(p: int) -> bool:
+        if not (IB <= p < IB + 0x10000000):
+            return False
+        rva = p - IB
+        return any(s.va <= rva < s.va + s.vsize for s in secs)
+    cand: dict[int, int] = {}  # 头VA -> 表ptr
+    lo, hi = data_sec.raw_ptr, data_sec.raw_ptr + data_sec.raw_size
+    for i in range(lo, hi - 24, 8):
+        ptr, n, cap = struct.unpack_from("<QQQ", data, i)
+        if n == 14 and cap == 14 and valid_ptr(ptr):
+            cand[IB + data_sec.va + (i - data_sec.raw_ptr)] = ptr
+    # 2. halloween.init 内 lea rip-relative 引用的候选头(手动解 disp32, 不引入 capstone 依赖)
+    funcs = pe_backend.locate_target_functions_pe(data)
+    f0, f1 = funcs["halloweenInit"]
+    text = next(s for s in secs if s.name == ".text")
+    referenced: dict[int, int] = {}
+    for i in range(f0, f1 - 7):
+        # REX.W(48/4C) + lea(8D)/mov(8B/89) + rip(modrm&0xC7==0x05); 均 7 字节
+        if data[i] in (0x48, 0x4C) and data[i + 1] in (0x8D, 0x8B, 0x89) and (data[i + 2] & 0xC7) == 0x05:
+            disp = struct.unpack_from("<i", data, i + 3)[0]
+            insn_va = IB + text.va + (i - text.raw_ptr)
+            tgt = insn_va + 7 + disp
+            if tgt in cand:
+                referenced[tgt] = cand[tgt]
+    # 3. 两相邻 14 行表(ptr2 == ptr1 + 16*14); 取首表头 +23
+    rows = sorted(referenced.items(), key=lambda kv: kv[1])
+    for a, b in zip(rows, rows[1:]):
+        if b[1] == a[1] + 16 * 14:
+            hdr_va = a[0]
+            bg_va = hdr_va + 23
+            bg_fo = data_sec.raw_ptr + (bg_va - IB - data_sec.va)
+            if data[bg_fo] != 0:
+                raise PatchError(f"极性槽 {hex(bg_va)} 非零初始化")
+            return bg_fo, bg_va
+    raise PatchError("未找到 halloween 两相邻 14 行死表(极性槽)")
+
+
 def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
     """定位并验证所有站点。input=PE 字节; output=[(站点配置, 文件偏移, 补丁字节)]; 预期=失败快速报错。"""
     funcs = pe_backend.locate_target_functions_pe(data)
