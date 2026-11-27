@@ -275,17 +275,27 @@ def evidence(outdir: Path) -> int:
     a = _visible_text((outdir / "stock" / "raw.bin").read_bytes())
     b = _visible_text((outdir / "patched" / "raw.bin").read_bytes())
     # (站点, 被统计的字符串, stock 应满足, patched 应满足)
+    # pending line 耗时后缀形态: "<thought snippet>...<N>s" (stock) vs 无(shimmer 抑制)
+    def has_phase_suffix(s):
+        # 只认省略号(…)/三连点(...)紧跟的秒数: "fits.... 1s" 形态; 不匹配 "Thought for 5s"
+        return re.search(r"(?:…|\.{3,})\s*\d+s", s) is not None
+    # ��想 snippet 是否出现在 pending line(真实 thought 文本, 非 label)
+    def has_snippet(s):
+        return "so a short reply fits" in s or "inline code shows" in s
     checks = [
         ("#50a pending_ellipsis", "...", lambda s: s.count("...") > 0, lambda s: s.count("...") == 0),
         ("#50a pending_ellipsis", "…",   lambda s: s.count("…") == 0,   lambda s: s.count("…") > 0),
         ("#51f thinking_label",   "Thinking", lambda s: s.count("Thinking") == 0, lambda s: s.count("Thinking") > 0),
+        ("#51f no_snippet",       "thought snippet", lambda s: has_snippet(s), lambda s: not has_snippet(s)),
+        ("#50j no_phase_timer",   "phase suffix", lambda s: has_phase_suffix(s), lambda s: not has_phase_suffix(s)),
     ]
     bad = 0
     print("\n===== 站点效果证据 =====")
-    for site, token, want_a, want_b in checks:
-        ok = want_a(a) and want_b(b)
+    for site, label, want_a, want_b in checks:
+        ra, rb = want_a(a), want_b(b)
+        ok = ra and rb
         if not ok: bad += 1
-        print(f"  {'OK ' if ok else 'FAIL'} {site:<24} '{token}' stock={a.count(token)} patched={b.count(token)}")
+        print(f"  {'OK ' if ok else 'FAIL'} {site:<24} {label:<14} stock={ra} patched={rb}")
     print(f"\n证据检查: {len(checks)-bad}/{len(checks)} 通过")
     return bad
 
