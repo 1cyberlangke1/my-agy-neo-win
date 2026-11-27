@@ -131,6 +131,19 @@ FAIL: StatusLineData.cache_keepalive missing;
 
 第 2、4 项共同根：x64 `SetTerminalBackground` 把极性写进堆结构 `[rax+0x3f]`（`mallocgcSmall 0x50`），**无固定可写字节**；需在 x64 上注入固定地址极性机制才能实现。
 
+**stock vs patched 差异证据（原作者 `live` 探针，同一场景两份 exe）**：
+
+| 检查项 | stock | patched | 结论 |
+| :--- | :--- | :--- | :--- |
+| SessionId（gateway 请求） | missing | 通过 | ✅ `gateway_session_id` 站点已证明生效 |
+| DEC 2031 序列（2031h） | False | True | ✅ `color_scheme_dec2031` 序列已证明生效 |
+| cache_keepalive | missing | missing | ❌ keepalive telemetry 未实现 |
+| dark237/light254 实时明暗 | False | False | ❌ Site #34 实时用户栏未实现 |
+| /thinking 折叠 | 失败 | 失败 | ❌ #54 未实现 |
+| 自适应浅色代码主题 | 失败 | 失败 | ❌ #58 未实现 |
+
+这张表就是"哪些站点真的生效、哪些真的缺"的可证伪证据：2 项已证明生效，4 项已证明缺失。
+
 **证据边界（如实标注）**：
 - 机械层（probe/sites_diff）：只证明"改到了指定字节且未误伤周边"，**不等于语义正确**
 - TUI 快照 diff：行为层证据，覆盖 TUI 可见站点（用户提示横线、sticky header、CoT 头等）
