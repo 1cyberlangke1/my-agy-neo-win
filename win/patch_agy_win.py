@@ -2352,6 +2352,202 @@ def _resolve_site49(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     ]
 
 
+GEMINI_ROSE = 0xCA6673
+_TURN_STAGES, _STAGE_SECONDS, _LONG_TURN = 16, 12, 60
+_EPOCH_MS = (1969 * 365 + 1969 // 4 - 1969 // 100 + 1969 // 400
+             - (1884 * 365 + 1884 // 4 - 1884 // 100 + 1884 // 400)) * 86400 * 1000
+_LEAF_SECTION = b".agi49h\x00"      # 补丁专用的只读可执行段(8 字节段名, 不在 pclntab 里)
+
+
+def _turn_color(t: float) -> tuple[int, int, int]:
+    """回合渐变在 t∈[0,1] 的颜色: 蓝 -> 中段紫 -> 尾段玫瑰(上游 _turn_color 的直译)。"""
+    def rgb(h):
+        return ((h >> 16) & 255, (h >> 8) & 255, h & 255)
+
+    a, b, u = ((GEMINI_BLUE, GEMINI_PURPLE, t * 2) if t <= 0.5
+               else (GEMINI_PURPLE, GEMINI_ROSE, t * 2 - 1))
+    return tuple(round(x + (y - x) * u) for x, y in zip(rgb(a), rgb(b)))
+
+
+def _site49_rgba() -> bytes:
+    """16 个阶段的 color.RGBA 字节(预计算, 与上游 _gemini_fill 的 rgba 表同一组值)。"""
+    return b"".join(bytes((*_turn_color(i / (_TURN_STAGES - 1)), 255)) for i in range(_TURN_STAGES))
+
+
+def _align(v: int, n: int) -> int:
+    return (v + n - 1) // n * n
+
+
+def _ensure_leaf_section(data: bytes) -> tuple[int, int, list[tuple[dict, int, bytes]]]:
+    """给补丁拿一块"不在任何 Go 函数里"的可执行区: 追加一个 .agi49h 段。
+
+    input=PE 字节; output=(raw 偏移, RVA, 段头补丁列表);
+    预期=幂等(已有同名段就复用, 段头补丁写的是同一个目标值 => 已补丁时是 no-op);
+          PE 段表后面有 0x250 字节零余量(实测), 新段数据追加在文件末尾(0x200 对齐)。
+    为什么不用现成空洞: google_i/malloc_h 已满, .text 填充块 <32B; 且这里的 PC 不在
+    pclntab 里, Go 的异步抢占会直接跳过(不会拿错栈映射)。
+    """
+    e = struct.unpack_from("<I", data, 0x3C)[0]
+    nsec = struct.unpack_from("<H", data, e + 6)[0]
+    opt = e + 24
+    tab = opt + struct.unpack_from("<H", data, e + 20)[0]
+    for i in range(nsec):
+        h = tab + 40 * i
+        if data[h:h + 8] == _LEAF_SECTION:
+            vs, va, rs, rp = struct.unpack_from("<IIII", data, h + 8)
+            # 已补丁: 段头三个站点照旧给出(值=当前值) => 站点集不变, 幂等
+            return rp, va, [
+                ({"id": "leaf_section_count", "domain": "loader",
+                  "note": "段数 +1(.agi49h 补丁段)"}, e + 6, bytes(data[e + 6:e + 8])),
+                ({"id": "leaf_section_image", "domain": "loader",
+                  "note": "SizeOfImage 覆盖新段"}, opt + 56, bytes(data[opt + 56:opt + 60])),
+                ({"id": "leaf_section_hdr", "domain": "loader",
+                  "note": ".agi49h 段头(CNT_CODE|MEM_EXECUTE|MEM_READ)"}, h, bytes(data[h:h + 40])),
+            ]
+    max_end = 0
+    for i in range(nsec):
+        h = tab + 40 * i
+        vs, va, rs, rp = struct.unpack_from("<IIII", data, h + 8)
+        max_end = max(max_end, va + max(vs, rs))
+    img = struct.unpack_from("<I", data, opt + 56)[0]
+    new_va = _align(max(img, max_end), 0x1000)
+    raw = _align(len(data), 0x200)
+    size = 0x200
+    hdr = bytearray(40)
+    hdr[0:8] = _LEAF_SECTION
+    struct.pack_into("<IIII", hdr, 8, size, new_va, size, raw)
+    struct.pack_into("<I", hdr, 36, 0x60000020)
+    patches = [
+        ({"id": "leaf_section_count", "domain": "loader",
+          "note": "段数 +1(.agi49h 补丁段)"}, e + 6, struct.pack("<H", nsec + 1)),
+        ({"id": "leaf_section_image", "domain": "loader",
+          "note": "SizeOfImage 覆盖新段"}, opt + 56, struct.pack("<I", _align(new_va + size, 0x1000))),
+        ({"id": "leaf_section_hdr", "domain": "loader",
+          "note": ".agi49h 段头(CNT_CODE|MEM_EXECUTE|MEM_READ)"},
+         tab + 40 * nsec, bytes(hdr)),
+    ]
+    return raw, new_va, patches
+
+
+def _resolve_site49h(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """#49h: 色带下面的底色 = 本回合走到第几段(蓝->紫->玫瑰), 而不是 palette 的 DimFg。
+
+    input=PE 字节 + 符号表; output=[(段头补丁…, .agi49h 负载, 重定向)];
+    预期=(与上游同义)
+        stage = min(max(0, (now_ms - turnStart_ms)) - 60s) / 12s, 最大 15;
+        叶子把 &rgba[stage] 塞进 Style.set 的 data, type 用 color.RGBA 的类型描述符;
+        回合起点从 model 取: runningLightAt <- RunningLight <- renderPendingLight <- pendingLineView
+        四层 rbp 链, pendingLineView 把接收者 spill 在 rbp+0x10; 起点时间在 model+0x5cb28。
+    """
+    import re
+
+    IB = _IMAGE_BASE
+    secs = pe_backend.parse_pe_sections(data)
+    rva = lambda fo: pe_backend.file_off_to_rva(secs, fo)
+    la_lo, la_hi = funcs["themeRunningLightAt"]
+
+    # 1. Style.set 的 type 实参 = color.RGBA 的类型描述符; 从 lipgloss.Color 里静态拿
+    #    (它 box 的正是 color.RGBA: size=4, ptrBytes=0, kind=struct)。
+    rgbs: set[int] = set()
+    for fo, ins in _disasm_at(data, *funcs["lipglossColor"]):
+        if ins.mnemonic != "lea" or "rip" not in ins.op_str:
+            continue
+        m = re.search(r"\[rip \+ (0x[0-9a-f]+)\]", ins.op_str)
+        tgt = IB + fo + ins.size + 0xA00 + int(m.group(1), 16)
+        f = pe_backend.rva_to_file_off(secs, tgt - IB)
+        if f is None:
+            continue
+        inter, typ = struct.unpack_from("<QQ", data, f)
+        tf = pe_backend.rva_to_file_off(secs, typ - IB)
+        if tf is None:
+            continue
+        size, ptrb = struct.unpack_from("<QQ", data, tf)
+        kind = data[tf + 23]          # abi.Type: Size@0 PtrBytes@8 Hash@16 TFlag@20 Align@21 FieldAlign@22 Kind@23
+        if size == 4 and ptrb == 0 and kind & 0x1F == 25:
+            rgbs.add(typ)
+    if len(rgbs) != 1:
+        raise PatchError(f"[site49h] lipgloss.Color 里期望 1 个 color.RGBA 类型, 实得 {len(rgbs)}")
+    rgba_type_va = rgbs.pop()
+
+    # 2. stock 的 DimFg 块: mov rcx,[rsp+0xec8] ... mov rdi,[rsp+0xed0](整 28B)
+    stock = bytes.fromhex("488b8c24c80e0000" + "0f1f00" + "4885c9" + "7404"
+                          "488b4908" + "488bbc24d00e0000")
+    hits = []
+    pos = la_lo
+    while True:
+        i = data.find(stock, pos, la_hi)
+        if i < 0:
+            break
+        hits.append(i)
+        pos = i + 1
+    if hits:
+        block_fo = hits[0]
+        if len(hits) != 1:
+            raise PatchError(f"[site49h] DimFg 块命中 {len(hits)} 处")
+    else:
+        # 已补丁: 块位置固定, 且第一个字节是 jmp
+        block_fo = la_lo + 0x475
+        if data[block_fo] != 0xE9:
+            raise PatchError("[site49h] 找不到 stock 的 DimFg 块, 也没有已补丁的 jmp")
+    back_rva = rva(block_fo) + len(stock)
+
+    raw_off, leaf_rva, hdr_sites = _ensure_leaf_section(data)
+    rgba_off = 0x180
+    rgba_rva = leaf_rva + rgba_off
+    epoch_rva = rgba_rva + 64
+
+    blk = _X64Block(leaf_rva)
+    blk.lea(1, rgba_type_va - IB)                    # rcx = color.RGBA 类型描述符
+    blk.raw(b"\x4c\x8b\x84\x24\xe8\x11\x00\x00")     # mov r8,[rsp+0x11e8] (now ms)
+    blk.raw(b"\x48\x8b\x45\x00")                     # mov rax,[rbp]
+    blk.raw(b"\x48\x8b\x00\x48\x8b\x00")             # mov rax,[rax] ×2
+    blk.raw(b"\x48\x8b\x40\x10")                     # mov rax,[rax+0x10] -> pendingLineView 的 m
+    blk.raw(b"\x48\x8b\x80\x28\xcb\x05\x00")         # mov rax,[rax+0x5cb28] (回合起点 wall)
+    blk.raw(b"\x48\x85\xc0")                         # test rax,rax
+    blk.jcc("ne", "have")
+    blk.raw(b"\x31\xc0")                             # 没有回合 => stage 0
+    blk.jmp("lum")
+    blk.label("have")
+    blk.raw(b"\x48\x8d\x14\x00")                     # lea rdx,[rax+rax]
+    blk.raw(b"\x48\xc1\xea\x1f")                     # shr rdx,31  (wall>>30, 33 位)
+    blk.raw(b"\x48\x69\xd2\xe8\x03\x00\x00")         # imul rdx,rdx,1000
+    blk.lea(9, epoch_rva)
+    blk.raw(b"\x4d\x03\x01")                         # add r8,[r9]  (now + epoch_ms)
+    blk.raw(b"\x49\x29\xd0")                         # sub r8,rdx   ( - 起点 ms)
+    blk.raw(b"\x49\x81\xe8\x60\xea\x00\x00")         # sub r8,60000 ( - 60s)
+    blk.raw(b"\x41\xb9\xe0\x2e\x00\x00")             # mov r9d,12000
+    blk.raw(b"\x45\x31\xd2")                         # xor r10d,r10d  (先清, 否则会冲掉下面的 test 标志)
+    blk.raw(b"\x4d\x85\xc0")                         # test r8,r8
+    blk.raw(b"\x4d\x0f\x48\xc2")                     # cmovs r8,r10  (max(0, ...))
+    blk.raw(b"\x4c\x89\xc0")                         # mov rax,r8
+    blk.raw(b"\x31\xd2")                             # xor edx,edx
+    blk.raw(b"\x49\xf7\xf1")                         # div r9
+    blk.raw(b"\x83\xf8\x0f")                         # cmp eax,15
+    blk.jcc("be", "lum")
+    blk.raw(b"\xb8\x0f\x00\x00\x00")                 # mov eax,15
+    blk.label("lum")
+    blk.lea(7, rgba_rva)                             # rdi = &rgba[stage]
+    blk.raw(b"\x48\x8d\x3c\x87")                     # lea rdi,[rdi+rax*4]
+    blk.jmp(back_rva)
+    code = blk.build()
+
+    payload = bytearray(0x200)
+    payload[0:len(code)] = code
+    payload[rgba_off:rgba_off + 64] = _site49_rgba()
+    struct.pack_into("<Q", payload, epoch_rva - leaf_rva, _EPOCH_MS & ((1 << 64) - 1))
+
+    redirect = (b"\xe9" + struct.pack("<i", leaf_rva - (rva(block_fo) + 5))
+                + b"\x90" * (len(stock) - 5))
+    return hdr_sites + [
+        ({"id": "site49h_stage_color_leaf", "domain": "palette-typography",
+          "note": "叶子: 回合已走秒数 -> stage -> &rgba[stage](color.RGBA 类型, 蓝->紫->玫瑰)"},
+         raw_off, bytes(payload)),
+        ({"id": "site49h_redirect", "domain": "palette-typography",
+          "note": "runningLightAt 的 DimFg 基色块 -> 跳叶子(不再读 palette[+0x130])"},
+         block_fo, redirect),
+    ]
+
+
 def _resolve_site51(data: bytes, funcs: dict[str, tuple[int, int]],
                     cfg: dict) -> list[tuple[dict, int, bytes]]:
     """#51a-c: 没有下一步时, 若答案仍是空的, 就走"部分交付"那条路(把想了一半的步骤交出去)。
@@ -2710,6 +2906,7 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_site49k(data, funcs, cfg))
         elif strategy == "site49_breathe":
             resolved.extend(_resolve_site49(data, funcs))
+            resolved.extend(_resolve_site49h(data, funcs))
         elif strategy == "site51_stub":
             resolved.extend(_resolve_site51(data, funcs, cfg))
         elif strategy == "write_abs":
@@ -2810,6 +3007,8 @@ def cmd_apply(path: pathlib.Path) -> int:
         if check_site(bytes(data), cfg, off, patch) == "patched":
             print(f"  跳过(已补丁): {cfg['id']}")
             continue
+        if off > len(data):
+            data += b"\x00" * (off - len(data))   # 追加段: 负载在文件末尾, 先把文件补齐
         data[off : off + len(patch)] = patch
         print(f"  已补丁: {cfg['id']} @ {hex(off)} <- {patch.hex()}")
     path.write_bytes(bytes(data))

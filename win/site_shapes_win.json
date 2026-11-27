@@ -107,6 +107,15 @@
  "keepalive_stop_hook": [
   "3916d86ebebe1038"
  ],
+ "leaf_section_count": [
+  "e4a6a0577479b2b4"
+ ],
+ "leaf_section_hdr": [
+  "29b85a95368000ca"
+ ],
+ "leaf_section_image": [
+  "e4a6a0577479b2b4"
+ ],
  "light_band_step_default_49g": [
   "452f7c2e0aeaeebb"
  ],
@@ -184,6 +193,12 @@
  ],
  "site49_theme_gate_stub": [
   "25b0b99dd17341fd"
+ ],
+ "site49h_redirect": [
+  "c8eaaecc41e9c510"
+ ],
+ "site49h_stage_color_leaf": [
+  "e4a6a0577479b2b4"
  ],
  "site49j_pending_row_twice": [
   "cdd950855ef7f0ab"
