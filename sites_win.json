@@ -438,6 +438,54 @@
       "strategy": "site21_bg",
       "domain": "palette-typography",
       "note": "Site #21 等效: resolveStyles 里 UserPrompt 的 Bold(true) 改成 backgroundKey(0x800)+1字节颜色类型(接口 data 指向 .data 页尾死区活字节); 结构链=pal+0x40前景 set -> 648B Style 拷贝 -> Bold set -> 后续 pal+0xD0。与原版同一处语义, 无需 cave。"
+    },
+    {
+      "id": "site58_light_code_theme",
+      "strategy": "site58_leaves",
+      "domain": "code-theme",
+      "note": "Sites #58c-f 等效: 亮色(活字节254)时 CodeBlock 主题 native->github, Artifact 预览 terminal->light, markdown 缓存 themeGen 第63位混入极性; leaf 全部尾跳/回跳, 不 call Go。"
+    },
+    {
+      "id": "site54_folded_thought",
+      "strategy": "site54_fold",
+      "domain": "thinking-fold",
+      "note": "Sites #54a/#54c-d 等效: 折叠态思考行 = 箭头+Thought for 时长(无 token 数); 仅 expanded 且有 token 时保留 token。"
+    },
+    {
+      "id": "site54g_keep_snippet_with_answer",
+      "symbol": "stepContent",
+      "strategy": "replace_bytes",
+      "func_off": "0x1323",
+      "original": "7457",
+      "patched": "eb57",
+      "verify_after": "31c0bb0100000031c989",
+      "verify_after_off": 2,
+      "domain": "thinking-fold",
+      "note": "#54g 折叠思考即使带着答案也保留 snippet(标题): `test rcx,rcx; je 无snippet` 改为无条件 jmp 走 snippet 路径; 目标偏移不变(0x57)"
+    },
+    {
+      "id": "site54e_snippet_no_indent",
+      "symbol": "stepContent",
+      "strategy": "replace_bytes",
+      "func_off": "0x13a2",
+      "original": "b902000000",
+      "patched": "31c9909090",
+      "verify_after": "4889c74889de31c0488d",
+      "verify_after_off": 5,
+      "domain": "thinking-fold",
+      "note": "#54e 折叠 snippet 的 `  ` 前缀长度 2->0 (concatstring2 前两参数), 让 header+snippet 同行"
+    },
+    {
+      "id": "site54f_snippet_oneline",
+      "symbol": "stepContent",
+      "strategy": "replace_bytes",
+      "func_off": "0x143a",
+      "original": "be01000000",
+      "patched": "31f6909090",
+      "verify_after": "4989c04989d931c0488b",
+      "verify_after_off": 5,
+      "domain": "thinking-fold",
+      "note": "#54f 折叠 snippet 与 header 之间的 `\\n` 长度 1->0, 由两行变一行"
     }
   ]
 }

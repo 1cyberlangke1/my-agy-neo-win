@@ -334,12 +334,15 @@ def find_dead_data_slot(data: bytes) -> tuple[int | None, int]:
     for s in secs:
         if s.va > data_sec.va and s.va < page_end:
             raise PatchError(f"段 {s.name} 侵入 .data 页尾, 死区不可用")
-    # 校验: 无 rip-relative 指令引用该地址(7字节 lea/mov 最常见形态)
+    # 校验: 无 rip-relative 指令引用该地址(7字节 lea/mov 最常见形态)。
+    # 例外: `lea rdi,[rip+slot]` 是本补丁器 #21 自己写入的"活字节数据指针", 允许。
     text = next((s for s in secs if s.name == ".text"), None)
     if text is not None:
         lo, hi = text.raw_ptr, text.raw_ptr + text.raw_size
         for i in range(lo, hi - 7):
             if data[i] in (0x48, 0x4C) and data[i + 1] in (0x8D, 0x8B, 0x89, 0x8A) and (data[i + 2] & 0xC7) == 0x05:
+                if data[i + 2] == 0x3D:  # lea rdi = #21 的活字节指针
+                    continue
                 insn_va = IB + text.va + (i - text.raw_ptr)
                 tgt = insn_va + 7 + struct.unpack_from("<i", data, i + 3)[0]
                 if tgt == slot_va:
@@ -354,10 +357,10 @@ _SITE34_ANCHOR = bytes.fromhex("833d896f6b09007507")             # +0x160 cmp [r
 _SITE34_BACK = 8                                                 # back anchor 在重定向点后 8 字节
 
 
-def _find_exec_cave(data: bytes, need: int) -> int:
-    """在可执行 cave 段(google_i/malloc_h)找 >=need 的 CC 空洞。input=数据/长度; output=文件偏移。"""
+def _find_exec_cave(data: bytes, need: int, names: tuple[str, ...] = ("google_i", "malloc_h")) -> int:
+    """在可执行 cave 段找 >=need 的 CC 空洞。input=数据/长度/段名; output=文件偏移。"""
     secs = pe_backend.parse_pe_sections(data)
-    for name in ("google_i", "malloc_h"):
+    for name in names:
         s = next((x for x in secs if x.name == name), None)
         if s is None:
             continue
@@ -453,7 +456,7 @@ def _resolve_site34(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
             break
         pos = k + 1
         call_va = IB + pe_backend.file_off_to_rva(secs, k + 3)
-        if call_va + 5 + struct.unpack_from("<i", data, k + 4)[0] == notify_va:
+        if call_va + 5 + struct.unpack_from("<i", data, k + 4)[0] in (notify_va, rerender_va):
             hooks.append(k)
     if len(hooks) != 1:
         raise PatchError(f"[site34] 期望 1 个 notify 调用点, 实得 {len(hooks)}")
@@ -643,6 +646,539 @@ def _resolve_site21(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     ]
 
 
+def _resolve_site58(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """Sites #58c-#58f: 浅色终端自适应代码主题(4 个 leaf, 与上游同构)。
+    input=PE 字节/符号; output=[(站点, 偏移, 字节)]。
+    预期: 终端亮色(bg 活字节==254)时
+        #58c CodeBlockElement.Render: Chroma 主题 "native" -> "github"
+        #58d HighlightCode: SharedStyles("terminal") -> ("light")
+        #58e/#58f markdown 缓存 key 的 themeGen 第 63 位混入极性, 明暗缓存互不污染
+    leaf 纪律: 参数已就位, leaf 只改参数后 `jmp` 目标 Go 函数(尾跳) 或 `jmp` 回原位置;
+        绝不 call Go 函数(返回地址不在 pclntab => runtime fatal)。
+    """
+    IB = _IMAGE_BASE
+    secs = pe_backend.parse_pe_sections(data)
+    va = lambda fo: IB + pe_backend.file_off_to_rva(secs, fo)
+    _, bar_va = find_dead_data_slot(data)
+
+    rdata = next((s for s in secs if s.name == ".rdata"), None)
+    if rdata is None:
+        raise PatchError("[site58] 缺少 .rdata 段")
+    gh_fo = data.find(b"github", rdata.raw_ptr, rdata.raw_ptr + rdata.raw_size)
+    lt_fo = data.find(b"light", rdata.raw_ptr, rdata.raw_ptr + rdata.raw_size)
+    if gh_fo < 0 or lt_fo < 0:
+        raise PatchError("[site58] .rdata 缺少 github/light 字符串")
+    gh_va, lt_va = va(gh_fo), va(lt_fo)
+
+    def need(name: str) -> tuple[int, int]:
+        if name not in funcs:
+            raise PatchError(f"[site58] 未定位到 {name}")
+        return funcs[name]
+
+    qh_fo, _ = need("quick.Highlight")
+    qh_va = va(qh_fo)
+    ss_fo, _ = need("render.SharedStyles")
+    ss_va = va(ss_fo)
+    cb_lo, cb_hi = need("ansi.(*CodeBlockElement).Render")
+    hc_lo, hc_hi = need("render.HighlightCode")
+    mk_lo, mk_hi = need("render.newMarkdownInputs")
+    mc_lo, mc_hi = need("render.(*markdownCache).render")
+
+    mall = next((s for s in secs if s.name == "malloc_h"), None)
+    if mall is None:
+        raise PatchError("[site58] 缺少 malloc_h 段")
+    cave_lo, cave_hi = va(mall.raw_ptr), va(mall.raw_ptr + mall.raw_size)
+
+    def in_cave(tgt_va: int) -> bool:
+        """目标落在可执行 cave 段 = 已打过本站点(幂等识别)。"""
+        return cave_lo <= tgt_va < cave_hi
+
+    def calls_to(lo: int, hi: int, tgt_va: int) -> list[int]:
+        out = []
+        for fo in range(lo, hi - 5):
+            if data[fo] == 0xE8:
+                got = va(fo + 5) + struct.unpack_from("<i", data, fo + 1)[0]
+                if got == tgt_va or in_cave(got):
+                    out.append(fo)
+        return out
+
+    cb_calls = calls_to(cb_lo, cb_hi, qh_va)
+    if len(cb_calls) != 1:
+        raise PatchError(f"[site58] CodeBlockElement.Render 期望 1 个 quick.Highlight 调用, 实得 {len(cb_calls)}")
+    cb_fo = cb_calls[0]
+    hc_calls = calls_to(hc_lo, hc_hi, ss_va)
+    if len(hc_calls) != 1:
+        raise PatchError(f"[site58] HighlightCode 期望 1 个 SharedStyles 调用, 实得 {len(hc_calls)}")
+    hc_fo = hc_calls[0]
+
+    mk_pat = bytes.fromhex("488b124889542420")  # mov rdx,[rdx]; mov [rsp+0x20],rdx
+    mk_hits = []
+    pos = mk_lo
+    while True:
+        k = data.find(mk_pat, pos, mk_hi)
+        if k < 0:
+            break
+        mk_hits.append(k)
+        pos = k + 1
+    if not mk_hits:
+        pos = mk_lo
+        while True:
+            k = data.find(b"\xe9", pos, mk_hi)
+            if k < 0:
+                break
+            if in_cave(va(k + 5) + struct.unpack_from("<i", data, k + 1)[0]):
+                mk_hits.append(k)
+            pos = k + 1
+    if len(mk_hits) != 1:
+        raise PatchError(f"[site58] newMarkdownInputs 期望 1 个 themeGen 载入, 实得 {len(mk_hits)}")
+    mk_fo = mk_hits[0]
+
+    mc_pat = bytes.fromhex("488bb424c8000000483932")  # mov rsi,[rsp+0xc8]; cmp [rdx],rsi
+    mc_hits = []
+    pos = mc_lo
+    while True:
+        k = data.find(mc_pat, pos, mc_hi)
+        if k < 0:
+            break
+        if data[k + len(mc_pat)] == 0x75:  # jne rel8
+            mc_hits.append(k)
+        pos = k + 1
+    if not mc_hits:
+        pos = mc_lo
+        while True:
+            k = data.find(b"\xe9", pos, mc_hi)
+            if k < 0:
+                break
+            if in_cave(va(k + 5) + struct.unpack_from("<i", data, k + 1)[0]):
+                mc_hits.append(k)
+            pos = k + 1
+    if len(mc_hits) != 1:
+        raise PatchError(f"[site58] markdownCache.render 期望 1 个 themeGen 比较, 实得 {len(mc_hits)}")
+    mc_fo = mc_hits[0]
+    mc_cont_va = va(mc_fo + 13)
+    # bail = 渲染后 gen 校验失败的分支目标; 以函数内固定偏移表达(本版本 0x19c), stock 时校验一致。
+    mc_bail_va = va(mc_lo + 0x19C)
+    if bytes(data[mc_fo:mc_fo + 11]) == mc_pat:
+        stock_bail = va(mc_fo + 13) + struct.unpack_from("<b", data, mc_fo + 12)[0]
+        if stock_bail != mc_bail_va:
+            raise PatchError(f"[site58] markdownCache.render bail 目标漂移: {hex(stock_bail)} != {hex(mc_bail_va)}")
+
+    # cave: 固定在 malloc_h, 用 leaf 前缀做幂等标记
+    marker = bytes.fromhex("48837c241006")
+    cave_fo = None
+    mall = next((s for s in secs if s.name == "malloc_h"), None)
+    if mall is not None:
+        k = data.find(marker, mall.raw_ptr, mall.raw_ptr + mall.raw_size)
+        if k >= 0:
+            cave_fo = k
+    if cave_fo is None:
+        cave_fo = _find_exec_cave(data, 200, names=("malloc_h",))
+    cave_va = va(cave_fo)
+    cave_rva = pe_backend.file_off_to_rva(secs, cave_fo)
+    bar_rva = bar_va - IB
+
+    def rip_to(tgt_va: int, leaf_off: int) -> bytes:
+        """lea 的 RIP 相对 disp32(insn 长 7); leaf_off=当前 leaf 在 cave 内的起始偏移。"""
+        return struct.pack("<i", tgt_va - (IB + cave_rva + leaf_off + len(cur) + 7))
+
+    def lea(op: bytes, leaf_off: int) -> bytes:
+        """lea reg,[rip+bar] —— 以当前 leaf 的真实 RVA 计算。"""
+        return op + struct.pack("<i", bar_rva - (cave_rva + leaf_off + len(cur) + 7))
+
+    def jmp32(tgt_va: int, leaf_off: int) -> bytes:
+        return b"\xe9" + struct.pack("<i", tgt_va - (IB + cave_rva + leaf_off + len(cur) + 5))
+
+    # Leaf #58c: 亮色时把 quick.Highlight 的 style 参数("native")换成 "github"。
+    # quick.Highlight(w, src, lexer, formatter, style): style 是第 10/11 个字, 走调用者栈上的
+    # 0(SP)/8(SP); 本 leaf 是被 call 进来的, 故对应 [rsp+8]/[rsp+0x10]。formatter(R9/R10) 不动。
+    cur = bytearray()
+    cur += bytes.fromhex("48837c241006")        # cmp qword [rsp+0x10], 6 (style len == len("native"))
+    j1 = len(cur) + 1
+    cur += b"\x75\x00"
+    cur += bytes.fromhex("4c8b5c2408")          # mov r11,[rsp+8] (style ptr)
+    cur += bytes.fromhex("41813b6e617469")      # cmp dword [r11], "nati"
+    j2 = len(cur) + 1
+    cur += b"\x75\x00"
+    cur += bytes.fromhex("6641817b047665")      # cmp word [r11+4], "ve"
+    j3 = len(cur) + 1
+    cur += b"\x75\x00"
+    cur += lea(bytes.fromhex("4c8d1d"), 0)      # lea r11,[rip+bar]
+    cur += bytes.fromhex("41803bfe")            # cmp byte [r11], 254
+    j4 = len(cur) + 1
+    cur += b"\x75\x00"
+    cur += bytes.fromhex("4c8d1d") + rip_to(gh_va, 0)   # lea r11,[rip+"github"]
+    cur += bytes.fromhex("4c895c2408")          # mov [rsp+8], r11  (调用者的 style.ptr)
+    done = len(cur)
+    cur += jmp32(qh_va, 0)
+    for at in (j1, j2, j3, j4):
+        rel = done - (at + 1)
+        if not -128 <= rel <= 127:
+            raise PatchError(f"[site58] #58c 跳转超出 rel8: {rel}")
+        cur[at] = rel
+    leaf_cb = bytes(cur)
+    leaf_cb_va = cave_va
+
+    # Leaf #58d: len==8 && "terminal" && light -> rax=&"light", rbx=5, 尾跳 SharedStyles
+    off = len(leaf_cb)
+    cur = bytearray()
+    cur += bytes.fromhex("4883fb08")            # cmp rbx, 8
+    jne1 = len(cur) + 1
+    cur += b"\x75\x00"
+    cur += bytes.fromhex("49bb7465726d696e616c")  # mov r11, "terminal"
+    cur += bytes.fromhex("4c3918")              # cmp [rax], r11
+    jne2 = len(cur) + 1
+    cur += b"\x75\x00"
+    cur += lea(bytes.fromhex("4c8d1d"), off)
+    cur += bytes.fromhex("41803bfe")
+    jne3 = len(cur) + 1
+    cur += b"\x75\x00"
+    cur += bytes.fromhex("488d05") + rip_to(lt_va, off)
+    cur += bytes.fromhex("bb05000000")          # mov ebx, 5
+    done = len(cur)
+    cur += jmp32(ss_va, off)
+    for at in (jne1, jne2, jne3):
+        cur[at] = done - (at + 1)
+    leaf_hc = bytes(cur)
+    leaf_hc_va = cave_va + off
+
+    # Leaf #58e: themeGen 第63位混入极性后写回 [rsp+0x20], 跳回
+    off += len(leaf_hc)
+    cur = bytearray()
+    cur += bytes.fromhex("488b12")              # mov rdx,[rdx]
+    cur += lea(bytes.fromhex("4c8d1d"), off)
+    cur += bytes.fromhex("41803bfe")
+    jne1 = len(cur) + 1
+    cur += b"\x75\x00"
+    cur += bytes.fromhex("49bb0000000000000080")  # mov r11, 1<<63
+    cur += bytes.fromhex("4c31da")              # xor rdx, r11
+    done = len(cur)
+    cur += bytes.fromhex("4889542420")          # mov [rsp+0x20], rdx
+    cur += jmp32(va(mk_fo + 8), off)
+    cur[jne1] = done - (jne1 + 1)
+    leaf_mk = bytes(cur)
+    leaf_mk_va = cave_va + off
+
+    # Leaf #58f: 渲染后 themeGen 比较前混入极性
+    off += len(leaf_mk)
+    cur = bytearray()
+    cur += bytes.fromhex("488bb424c8000000")    # mov rsi,[rsp+0xc8]
+    cur += bytes.fromhex("4c8b1a")              # mov r11,[rdx]
+    cur += lea(bytes.fromhex("4c8d15"), off)    # lea r10,[rip+bar]
+    cur += bytes.fromhex("41803afe")            # cmp byte [r10], 254
+    jne1 = len(cur) + 1
+    cur += b"\x75\x00"
+    cur += bytes.fromhex("49ba0000000000000080")  # mov r10, 1<<63
+    cur += bytes.fromhex("4d31d3")              # xor r11, r10
+    cmplbl = len(cur)
+    cur += bytes.fromhex("4939f3")              # cmp r11, rsi
+    jne2 = len(cur) + 1
+    cur += b"\x75\x00"
+    cur += jmp32(mc_cont_va, off)
+    bail = len(cur)
+    cur += jmp32(mc_bail_va, off)
+    cur[jne1] = cmplbl - (jne1 + 1)
+    cur[jne2] = bail - (jne2 + 1)
+    leaf_mc = bytes(cur)
+    leaf_mc_va = cave_va + off
+
+    cave = leaf_cb + leaf_hc + leaf_mk + leaf_mc
+    if len(cave) > 316:
+        raise PatchError(f"[site58] cave {len(cave)}B 超出 malloc_h 空洞")
+
+    def call_patch(fo: int, tgt_va: int, expected: int) -> bytes:
+        cur5 = bytes(data[fo:fo + 5])
+        got = va(fo + 5) + struct.unpack_from("<i", cur5, 1)[0] if cur5[0] == 0xE8 else None
+        if got not in (expected, tgt_va):
+            raise PatchError(f"[site58] 调用点漂移@{hex(fo)}: {cur5.hex()}")
+        return b"\xe8" + struct.pack("<i", tgt_va - (va(fo) + 5))
+
+    def jmp_patch(fo: int, n: int, tgt_va: int, stock: bytes) -> bytes:
+        cur_n = bytes(data[fo:fo + n])
+        if cur_n != stock and (cur_n[0] != 0xE9 or va(fo + 5) + struct.unpack_from("<i", cur_n, 1)[0] != tgt_va):
+            raise PatchError(f"[site58] 跳转点漂移@{hex(fo)}: {cur_n.hex()}")
+        return b"\xe9" + struct.pack("<i", tgt_va - (va(fo) + 5)) + b"\x90" * (n - 5)
+
+    return [
+        ({"id": "site58_leaves", "domain": "code-theme",
+          "note": "#58c-f leaves: 亮色(活字节254)时 native->github / terminal->light / themeGen^=1<<63; 全部尾跳或回跳, 不 call Go"},
+         cave_fo, cave),
+        ({"id": "site58c_codeblock_theme", "domain": "code-theme",
+          "note": "#58c CodeBlockElement.Render -> call leaf(quick.Highlight 前置换主题)"},
+         cb_fo, call_patch(cb_fo, leaf_cb_va, qh_va)),
+        ({"id": "site58d_preview_theme", "domain": "code-theme",
+          "note": "#58d HighlightCode -> call leaf(SharedStyles 前置换主题)"},
+         hc_fo, call_patch(hc_fo, leaf_hc_va, ss_va)),
+        ({"id": "site58e_md_key", "domain": "code-theme",
+          "note": "#58e newMarkdownInputs themeGen 混入极性 -> 明暗 markdown 缓存不串"},
+         mk_fo, jmp_patch(mk_fo, 8, leaf_mk_va, bytes.fromhex("488b124889542420"))),
+        ({"id": "site58f_md_check", "domain": "code-theme",
+          "note": "#58f markdownCache.render 渲染后 gen 校验前混入极性"},
+         mc_fo, jmp_patch(mc_fo, 13, leaf_mc_va, mc_pat + bytes([0x75, data[mc_fo + 12]]))),
+    ]
+
+
+def _resolve_site54(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """Sites #54a/#54c-d: 折叠态思考行 `∴ Thought for <dur>`(无 token 数)。
+    input=PE 字节/符号; output=[(站点, 偏移, 字节)]。
+    预期(与上游同构, 只作用于折叠态):
+        - 头部 token 分支改为「仅 expanded 且有 token 时带 token」, 否则 "Thought for %s"
+        - 前缀箭头从共享常量 "▸" 换成独立 cave 里的 "∴"(不动全局常量)
+    实测(AGY_PROBE_DUMP): 未改前折叠行 = "▸ Thought for 1s, 25 tokens"。
+    """
+    IB = _IMAGE_BASE
+    secs = pe_backend.parse_pe_sections(data)
+    va = lambda fo: IB + pe_backend.file_off_to_rva(secs, fo)
+    if "stepContent" not in funcs:
+        raise PatchError("[site54] 未定位到 stepContent")
+    sc_lo, sc_hi = funcs["stepContent"]
+
+    # A. token 分支: 唯一前置锚 `mov rcx,[rsp+0x113e8]`, 其后 stock = test+je(0xbd), 已补丁 = jmp
+    a_anchor = bytes.fromhex("488b8c24e8130100")
+    hits_a = []
+    pos = sc_lo
+    while True:
+        k = data.find(a_anchor, pos, sc_hi)
+        if k < 0:
+            break
+        hits_a.append(k)
+        pos = k + 1
+    if len(hits_a) != 1:
+        raise PatchError(f"[site54] 期望 1 个 token 判定锚, 实得 {len(hits_a)}")
+    a_fo = hits_a[0] + 8
+    tok_va = va(a_fo + 9)
+    no_token_va = tok_va + 0xBD  # stock `je +0xbd` 目标(Thought for %s 分支, 布局固定)
+    if bytes(data[a_fo : a_fo + 3]) == bytes.fromhex("4885c9") and data[a_fo + 3 : a_fo + 5] == bytes.fromhex("0f84"):
+        rel = struct.unpack_from("<i", data, a_fo + 5)[0]
+        if va(a_fo + 9) + rel != no_token_va:
+            raise PatchError(f"[site54] je 目标漂移: {hex(va(a_fo + 9) + rel)} != {hex(no_token_va)}")
+
+    # cave: malloc_h 空洞尾部(与 #58 头部布局互不干扰); leaf 在前, "∴ %s" 格式串在后
+    mall = next((s for s in secs if s.name == "malloc_h"), None)
+    if mall is None:
+        raise PatchError("[site54] 缺少 malloc_h 段")
+    leaf_probe = bytes.fromhex("80bc24b02a020000")
+    data_fo = None
+    k = data.find(leaf_probe, mall.raw_ptr, mall.raw_ptr + mall.raw_size)
+    if k >= 0:
+        data_fo = k
+    if data_fo is None:
+        lo, hi = mall.raw_ptr, mall.raw_ptr + mall.raw_size
+        best = None
+        i = lo
+        while i < hi:
+            if data[i] == 0xCC:
+                j = i
+                while j < hi and data[j] == 0xCC:
+                    j += 1
+                if best is None or j - i > best[1]:
+                    best = (i, j - i)
+                i = j
+            else:
+                i += 1
+        if best is None or best[1] < 96:
+            raise PatchError("[site54] malloc_h 空洞不足 96B")
+        data_fo = best[0] + best[1] - 64  # 从尾部取 64B, 避开 #58 头部 cave
+    data_va = va(data_fo)
+
+    leaf = bytearray()
+    leaf += leaf_probe                                 # cmp byte [rsp+0x22ab0], 0 (expanded)
+    jne_expanded = len(leaf) + 1
+    leaf += b"\x75\x00"                                # jne expanded
+    jmp_no_token_at = len(leaf)
+    leaf += b"\xe9\x00\x00\x00\x00"                    # jmp no_token
+    expanded = len(leaf)
+    leaf += bytes.fromhex("4885c9")                    # test rcx,rcx (有 token?)
+    jne_has_tokens = len(leaf) + 1
+    leaf += b"\x75\x00"                                # jne has_tokens
+    no_token = len(leaf)
+    leaf += b"\xe9" + struct.pack("<i", no_token_va - (data_va + len(leaf) + 5))
+    has_tokens = len(leaf)
+    leaf += b"\xe9" + struct.pack("<i", tok_va - (data_va + len(leaf) + 5))
+    leaf[jne_expanded] = expanded - (jne_expanded + 1)
+    leaf[jne_has_tokens] = has_tokens - (jne_has_tokens + 1)
+    struct.pack_into("<i", leaf, jmp_no_token_at + 1, no_token - (jmp_no_token_at + 5))
+
+    fmt_bytes = "\u2234 %s".encode("utf-8")            # "∴ %s"
+    fmt_va = data_va + len(leaf)
+    paren_bytes = b" ()"                              # a=" (" (len 2) + c=")" (a+2, len 1)
+    paren_va = fmt_va + len(fmt_bytes)
+
+    # #54i: collapsedThinkingSnippet 重建 —— 取首行(不是最后一段), 再包一层 " (...)"。
+    # 结构(本版本): +0x39 TrimSpace; +0x48 LastIndex(s,"\n\n"); +0x89 第二个 TrimSpace;
+    # +0x9a stripMarkdownFormatting; +0xa0 collapseWhitespace; +0xaa fitDetailText; +0xaf leave/ret。
+    # 每个 call 都留在 stock 自己的 call PC 上(IndexByte 顶替 LastIndex, concat3 顶替第二个
+    # TrimSpace), 栈映射/GC 安全点仍对得上。空文本(len=0)由 +0x4d 的小桩直接跳去 strip -> ""。
+    cts_fo = funcs.get("collapsedThinkingSnippet", (None, None))[0]
+    if cts_fo is None:
+        raise PatchError("[site54] 未定位到 collapsedThinkingSnippet")
+    rt = pe_backend.locate_symbols_pe(
+        data, {"strings.LastIndex", "strings.IndexByte", "runtime.concatstring3",
+               "render.stripMarkdownFormatting", "render.collapseWhitespace",
+               "render.fitDetailText", "strings.TrimSpace", "runtime.panicBounds"},
+    )
+    need_rt = lambda n: rt[n][0] if n in rt else None
+    idx_fo = need_rt("strings.IndexByte")
+    last_fo = need_rt("strings.LastIndex")
+    cat3_fo = need_rt("runtime.concatstring3")
+    strip_fo = need_rt("render.stripMarkdownFormatting")
+    collapse_fo = need_rt("render.collapseWhitespace")
+    fit_fo = need_rt("render.fitDetailText")
+    panic_fo = need_rt("runtime.panicBounds")
+    trim_fo = need_rt("strings.TrimSpace")
+    for nm, x in (("strings.IndexByte", idx_fo), ("strings.LastIndex", last_fo),
+                  ("runtime.concatstring3", cat3_fo), ("stripMarkdownFormatting", strip_fo),
+                  ("collapseWhitespace", collapse_fo), ("fitDetailText", fit_fo),
+                  ("strings.TrimSpace", trim_fo)):
+        if x is None:
+            raise PatchError(f"[site54] 未定位到 {nm}")
+    cts_va = lambda rel: va(cts_fo + rel)
+
+    # 校验 stock 调用链(已打过则接受等价形态), 防止站点/版本漂移。
+    def _is_call(rel: int, target_fo: int) -> bool:
+        o = cts_fo + rel
+        return data[o] == 0xE8 and va(o + 5) + struct.unpack_from("<i", data, o + 1)[0] == va(target_fo)
+
+    if not _is_call(0x39, trim_fo):
+        raise PatchError("[site54] collapsedThinkingSnippet +0x39 不是 TrimSpace 调用")
+    if not (_is_call(0x54, last_fo) or _is_call(0x54, idx_fo)):
+        raise PatchError("[site54] collapsedThinkingSnippet +0x54 不是 LastIndex/IndexByte 调用")
+    if data[cts_fo + 0x5E : cts_fo + 0x61] not in (
+        bytes.fromhex("488d48"), bytes.fromhex("4889c1")
+    ):
+        raise PatchError("[site54] collapsedThinkingSnippet +0x5e 形态漂移")
+    if data[cts_fo + 0x90 : cts_fo + 0x95] not in (
+        bytes.fromhex("488b5c2420"), bytes.fromhex("488b442420")
+    ):
+        raise PatchError("[site54] collapsedThinkingSnippet +0x90 形态漂移")
+    if bytes(data[cts_fo + 0xAF : cts_fo + 0xB1]) != bytes.fromhex("c9c3"):
+        raise PatchError("[site54] collapsedThinkingSnippet 结尾不是 leave;ret")
+    if not (_is_call(0x9A, strip_fo) and _is_call(0xA0, collapse_fo) and _is_call(0xAA, fit_fo)):
+        raise PatchError("[site54] collapsedThinkingSnippet 尾部 strip/collapse/fit 调用链漂移")
+    if not (_is_call(0xB1, panic_fo) or bytes(data[cts_fo + 0xB1 : cts_fo + 0xB5]) == bytes.fromhex("31dbebe5")):
+        raise PatchError("[site54] collapsedThinkingSnippet +0xb1 不是 panicBounds 桩")
+
+    # +0x48: mov ecx,'\n' + NOP; 空行桩移到 +0xb1(原 bounds-panic 死点): xor ebx,ebx; jmp strip
+    p_cts_head = b"\xb9" + struct.pack("<i", 0x0A) + b"\x90" * 7
+    if len(p_cts_head) != 12:
+        raise PatchError("[site54] head 补丁长度错误")
+    p_cts_empty = bytes.fromhex("31db") + b"\xeb" + bytes([(cts_fo + 0x9A) - (cts_fo + 0xB5) & 0xFF]) + b"\x90\x90"
+    if len(p_cts_empty) != 6:
+        raise PatchError("[site54] empty 桩长度错误")
+
+    p_cts_body = bytearray()
+    p_cts_body += bytes.fromhex("4889c1")              # mov rcx,rax (首行长度=idx 或 len)
+    p_cts_body += bytes.fromhex("488b442430")          # mov rax,[rsp+0x30] (串首)
+    p_cts_body += bytes.fromhex("4885c9")              # test rcx,rcx
+    p_cts_body += b"\x74\x00"                          # jz 空行桩
+    jz_at = len(p_cts_body) - 1                        # rel8 操作数字节
+    p_cts_body += bytes.fromhex("4889c7")              # mov rdi,rax
+    p_cts_body += bytes.fromhex("4889ce")              # mov rsi,rcx
+    lea_at = len(p_cts_body)
+    p_cts_body += bytes.fromhex("488d1d") + b"\x00" * 4  # lea rbx,[rip+" ()"]
+    p_cts_body += bytes.fromhex("6a0259")              # push 2; pop rcx
+    p_cts_body += bytes.fromhex("4c8d4302")            # lea r8,[rbx+2]
+    p_cts_body += bytes.fromhex("6a014159")            # push 1; pop r9
+    p_cts_body += bytes.fromhex("31c0")                # xor eax,eax (tmpBuf=nil)
+    p_cts_body += b"\x90" * (43 - len(p_cts_body))
+    if len(p_cts_body) != 43:
+        raise PatchError(f"[site54] body 补丁长度 {len(p_cts_body)} != 43")
+    p_cts_body[jz_at] = ((cts_fo + 0xB1) - (cts_fo + 0x69 + 2)) & 0xFF
+    # lea 位于 +0x70(7 字节): RIP 基准 = 下一条指令 +0x77(不是 +0x78), 否则指向 "(" 而丢掉空格
+    struct.pack_into("<i", p_cts_body, lea_at + 3, paren_va - (cts_va(0x70) + 7))
+
+    # +0x54: LastIndex(s,"\n\n") 的调用点改调 strings.IndexByte(s,'\n') (同轴参数: AX/BX=串, CX=字节)
+    p_cts_index = b"\xe8" + struct.pack("<i", va(idx_fo) - (cts_va(0x54) + 5))
+    # +0x89: 顶替第二个 TrimSpace -> concatstring3(" (", 首行, ")")
+    p_cts_call = b"\xe8" + struct.pack("<i", va(cat3_fo) - (cts_va(0x89) + 5))
+    # +0x90: 无换行(idx<0)时取整串首行, 回 +0x5e 走同一包装
+    p_cts_nowrap = (bytes.fromhex("488b442420")        # mov rax,[rsp+0x20] (len)
+                    + b"\xeb" + bytes([(cts_fo + 0x5E) - (cts_fo + 0x97) & 0xFF])
+                    + b"\x90" * 3)
+
+    # B. 折叠路径入口: `movzx ecx,[rsp+0x22ab0]` 后跟 `test cl,cl; je folded`
+    x_pat = bytes.fromhex("0fb68c24b02a0200")
+    x_hits = []
+    pos = sc_lo
+    while True:
+        k = data.find(x_pat, pos, sc_hi)
+        if k < 0:
+            break
+        t = data.find(bytes.fromhex("84c90f84"), k + 8, k + 32)
+        if t >= 0:
+            x_hits.append(t)
+        pos = k + 1
+    x_hits = [t for t in x_hits if t > a_fo]  # 折叠判断在 token 判定之后(排除另一处同形分支)
+    if len(x_hits) != 1:
+        raise PatchError(f"[site54] 期望 1 个 expanded 分支判断, 实得 {len(x_hits)}")
+    test_at = x_hits[0]
+    folded_entry = va(test_at + 8) + struct.unpack_from("<i", data, test_at + 4)[0]
+    folded_fo = pe_backend.rva_to_file_off(secs, folded_entry - IB)
+
+    # 折叠行 Sprintf 装载块: 只在折叠路径区间内找 `mov ebx,5|6; lea rcx,[rsp+0x22a18|0x22a28]; mov edi,2|1; mov esi,edi`
+    tails = (
+        bytes.fromhex("bb05000000488d8c24182a0200bf0200000089fe"),
+        bytes.fromhex("bb06000000488d8c24282a0200bf0100000089fe"),
+    )
+    b_hits = []
+    pos = folded_fo
+    while True:
+        found = min((k for t in tails for k in [data.find(t, pos, min(sc_hi, folded_fo + 0x400))] if k >= 0), default=-1)
+        if found < 0:
+            break
+        lead = found - 7
+        if data[lead : lead + 3] == bytes.fromhex("488d05"):
+            b_hits.append(lead)
+        pos = found + 1
+    if len(b_hits) != 1:
+        raise PatchError(f"[site54] 期望 1 个折叠行 Sprintf 装载块, 实得 {len(b_hits)}")
+    b_fo = b_hits[0]
+
+    blob = bytes(leaf) + fmt_bytes + paren_bytes
+    blob = blob + b"\xcc" * (64 - len(blob))
+    if len(blob) > 64:
+        raise PatchError(f"[site54] cave blob {len(blob)}B > 64B")
+
+    # A 站点: 9B -> jmp leaf + 4 NOP
+    a_patch = b"\xe9" + struct.pack("<i", data_va - (va(a_fo) + 5)) + b"\x90" * 4
+    # B 站点: 27B 等长重写: 格式 "∴ %s"(1 参) + 实参只取 header
+    b_patch = (
+        bytes.fromhex("488d05") + struct.pack("<i", fmt_va - (va(b_fo) + 7))
+        + bytes.fromhex("bb06000000")                  # mov ebx,6
+        + bytes.fromhex("488d8c24282a0200")            # lea rcx,[rsp+0x22a28]
+        + bytes.fromhex("bf01000000")                  # mov edi,1
+        + bytes.fromhex("89fe")                        # mov esi,edi
+    )
+    return [
+        ({"id": "site54_cave_data", "domain": "thinking-fold",
+          "note": "#54 折叠态 leaf + '∴ %s' 格式串(字符串在代码 cave 内, 无绝对地址=>ASLR 安全)"},
+         data_fo, blob),
+        ({"id": "site54a_folded_prefix", "domain": "thinking-fold",
+          "note": "#54a 折叠行格式改为 '∴ %s'(单参), 前缀 ∴ 来自 cave 格式串, 不改共享 '▸' 常量"},
+         b_fo, b_patch),
+        ({"id": "site54c_no_token_when_folded", "domain": "thinking-fold",
+          "note": "#54c/d 折叠态/无 token 时走 'Thought for %s'; 仅 expanded 且有 token 才带 token 数"},
+         a_fo, a_patch),
+        ({"id": "site54i_snippet_head", "domain": "thinking-fold",
+          "note": "#54i(1/4) collapsedThinkingSnippet: +0x48 mov ecx,'\\n'(+NOP), +0x54 改调 strings.IndexByte"},
+         cts_fo + 0x48, bytes(p_cts_head)),
+        ({"id": "site54i_snippet_empty", "domain": "thinking-fold",
+          "note": "#54i 空行桩: 占用原 bounds-panic 死点 +0xb1 (xor ebx,ebx; jmp strip => \"\"), 不再挡顺行路径"},
+         cts_fo + 0xB1, bytes(p_cts_empty)),
+        ({"id": "site54i_snippet_body", "domain": "thinking-fold",
+          "note": "#54i(2/4) 取首行 [0:idx] 并调 concatstring3(\" (\", 首行, \")\") —— 调用落在 stock 第二个 TrimSpace 的 call PC 上"},
+         cts_fo + 0x5E, bytes(p_cts_body)),
+        ({"id": "site54i_snippet_index", "domain": "thinking-fold",
+          "note": "#54i(0/4) +0x54 调用点 LastIndex(s,\"\\n\\n\") -> strings.IndexByte(s,'\\n')"},
+         cts_fo + 0x54, p_cts_index),
+        ({"id": "site54i_snippet_wrap_call", "domain": "thinking-fold",
+          "note": "#54i(3/4) +0x89 调用点改为 concatstring3(栈映射与 stock 同 PC)"},
+         cts_fo + 0x89, p_cts_call),
+        ({"id": "site54i_snippet_nowrap", "domain": "thinking-fold",
+          "note": "#54i(4/4) idx<0(无换行)时取整串作首行, 回 +0x5e 统一包装"},
+         cts_fo + 0x90, p_cts_nowrap),
+    ]
+
+
 def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
     """定位并验证所有站点。input=PE 字节; output=[(站点配置, 文件偏移, 补丁字节)]; 预期=失败快速报错。"""
     funcs = pe_backend.locate_target_functions_pe(data)
@@ -657,6 +1193,12 @@ def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
                 "ansi.(*IndexedColor).RGBA",
                 "store.(*Manager).notify",
                 "store.(*Manager).RerenderAll",
+                "quick.Highlight",
+                "render.SharedStyles",
+                "ansi.(*CodeBlockElement).Render",
+                "render.HighlightCode",
+                "render.newMarkdownInputs",
+                "render.(*markdownCache).render",
             },
         )
     )
@@ -733,6 +1275,10 @@ def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
             resolved.extend(_resolve_site34(data, funcs))
         elif strategy == "site21_bg":
             resolved.extend(_resolve_site21(data, funcs))
+        elif strategy == "site58_leaves":
+            resolved.extend(_resolve_site58(data, funcs))
+        elif strategy == "site54_fold":
+            resolved.extend(_resolve_site54(data, funcs))
         elif strategy == "write_abs":
             # 绝对文件偏移写入(用于 .text cave leaf/跳转注入, 无稳定锚点):
             # offset=绝对fo, original=应用前字节(默认全零填充=full CC), patched=目标字节。

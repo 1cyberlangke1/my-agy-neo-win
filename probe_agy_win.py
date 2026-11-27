@@ -708,7 +708,7 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
         # Turn 1: verbosity=high + /thinking off -> folded 1-line summary (no body, no token count)
         if not _write_or_close(proc, "first\r"):
             raise EOFError("pty closed before turn 1")
-        pump(3.5)
+        pump(5.0)  # Windows 上 TUI/渲染比 macOS 慢, 留足流式+收尾时间
         turn1_dump = screen.dump()
 
         # Switch to /thinking on and run Turn 2 -> expanded body + closing header with 25 tokens
@@ -717,7 +717,7 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
         pump(1.0)
         if not _write_or_close(proc, "second\r"):
             raise EOFError("pty closed before turn 2")
-        pump(3.5)
+        pump(5.0)
         turn2_dump = screen.dump()
 
         # DEC Mode 2031 live dark -> light switch
@@ -725,7 +725,7 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
         bg_reply[0] = "\x1b]11;rgb:ffff/ffff/ffff\x1b\\"
         if not _write_or_close(proc, "\x1b[?997;2n"):
             raise EOFError("pty closed before DEC 2031 switch")
-        pump(1.5)
+        pump(2.5)
         light_dump = screen.dump()
         osc_after = osc_count[0]
 
@@ -750,6 +750,15 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
         server.server_close()
         raw_text = raw.decode("utf-8", errors="replace")
         sl_lines = [json.loads(l) for l in sl_log.read_text().splitlines() if l.strip()] if sl_log.exists() else []
+        # 调试开关: AGY_PROBE_DUMP=<dir> 时把各阶段屏幕落盘(默认关闭, 不影响判定)。
+        if os.environ.get("AGY_PROBE_DUMP"):
+            dump_dir = Path(os.environ["AGY_PROBE_DUMP"])
+            dump_dir.mkdir(parents=True, exist_ok=True)
+            for dump_name, dump_text in (
+                ("turn1", turn1_dump), ("turn2", turn2_dump),
+                ("light", light_dump), ("context", context_dump), ("raw", raw_text),
+            ):
+                (dump_dir / f"{dump_name}.txt").write_text(dump_text, encoding="utf-8")
         shutil.rmtree(root, ignore_errors=True)
 
     failures: list[str] = []
