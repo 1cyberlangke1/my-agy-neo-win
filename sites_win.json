@@ -368,6 +368,24 @@
       "verify_after_off": 8,
       "domain": "context-window",
       "note": "Site #7d: STEP_TYPE_USER_INPUT(0xe) 走 unlimited 不做64K截断. cmp edx,0xe 命中分支原本 mov rdi,[rsp+0x238](clamp槽,函数内唯一8B) -> xor edi,edi+6NOP, 与紧邻 0x17 unlimited 类型的 xor edi,edi 处理一致; 后续 test rdi,rdi; jg 不再跳入截断; 2字节分支跳转改法会让所有非0xe类型误入unlimited故弃用; 对齐上游 b.eq->b.ne 让0xe转zero-limit"
+    },
+    {
+      "id": "color_scheme_event_matcher_47_leaf",
+      "strategy": "write_abs",
+      "offset": "0x46b8daf",
+      "original": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "patched": "48baf0e1904b010000004839d3740f48ba10e3904b010000004839d3751948b8104d904b0100000048bb60c4474d01000000e9f3e54bff4889d84889cbe9e8e54bff",
+      "domain": "color-scheme",
+      "note": "Site #47: .text 尾部 cave(tool_marks 后+9起)写 66B matcher leaf. 输入 rbx=interface type, rcx=data; cmp rbx,Dark/Light 类型 descriptor VA(0x14b90e1f0/0x14b90e310) 命中则 rax=bgMsg.type(0x14b904d10),rbx=&zerobase(0x14d47c460) 触发事件循环发 OSC11; 否则 rax=rbx,rbx=rcx 原样返回; 两个 jmp 都回 translateInputEvent leave;ret(0x143b777d9); 类型地址独立验证通过; apply 前全CC幂等"
+    },
+    {
+      "id": "color_scheme_event_matcher_46_redirect",
+      "strategy": "write_abs",
+      "offset": "0x3b773d3",
+      "original": "4889d84889cb",
+      "patched": "e9d719b40090",
+      "domain": "color-scheme",
+      "note": "Site #46: translateInputEvent default 分支 mov rax,rbx;mov rbx,rcx(6B) -> jmp cave leaf(5B)+1NOP; 事件类型匹配转发到 #47 leaf; cave VA=0x1446b91af, rel32=0xb419d7; 与 #47 联动必须一起应用"
     }
   ]
 }

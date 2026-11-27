@@ -332,6 +332,20 @@ def resolve_sites(data: bytes) -> list[tuple[dict, int, bytes]]:
             resolved.append((cfg, off, patch))
         elif strategy == "mark_redirect":
             resolved.extend(_resolve_mark_redirect(data, funcs))
+        elif strategy == "write_abs":
+            # 绝对文件偏移写入(用于 .text cave leaf/跳转注入, 无稳定锚点):
+            # offset=绝对fo, original=应用前字节(默认全零填充=full CC), patched=目标字节。
+            # 幂等: current in (original, patched) 都接受 -> apply 前后/re-apply 稳定。
+            off = cfg["offset"]
+            off = int(off, 0) if isinstance(off, str) else int(off)
+            patch = bytes.fromhex(cfg["patched"])
+            orig = bytes.fromhex(cfg["original"]) if cfg.get("original") else bytes(len(patch))
+            cur = bytes(data[off : off + len(patch)])
+            if cur != orig and cur != patch:
+                raise PatchError(
+                    f"[{sid}] 绝对偏移字节漂移@{hex(off)}: 期望 {orig.hex()} 或 {patch.hex()}, 实际 {cur.hex()}"
+                )
+            resolved.append((cfg, off, patch))
         else:
             raise PatchError(f"[{sid}] 未知策略: {strategy}")
     return resolved
