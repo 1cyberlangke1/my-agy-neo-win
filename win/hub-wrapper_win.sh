@@ -30,18 +30,9 @@ agy_bin=$HOME/.local/bin/agy
   fi
 }
 
-# Preserve macOS Keychain OAuth when SSH_* variables leak into a Keychain-capable session
-# (e.g., a local Aqua tmux server attached over SSH, where update-environment injects
-# SSH_CONNECTION into new panes, or an SSH session with an explicitly unlocked login keychain).
-# SSH_AUTH_SOCK is intentionally left intact so forwarded SSH agents keep working.
-# Windows 本机适配: 仅 macOS 有 launchctl/security, Windows 上整块跳过(无 Keychain)
-if [[ -n "${SSH_TTY:-}${SSH_CLIENT:-}${SSH_CONNECTION:-}" ]] &&
-   command -v /bin/launchctl >/dev/null 2>&1; then
-  if [[ "$(/bin/launchctl managername 2>/dev/null)" == "Aqua" ]] ||
-     /usr/bin/security show-keychain-info "$HOME/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then
-    unset SSH_TTY SSH_CLIENT SSH_CONNECTION
-  fi
-fi
+# 上游此处是一段 macOS Keychain/SSH 修复块(launchctl + security + 登录钥匙串)。
+# Windows 无 launchctl / security / Keychain(凭据在 DPAPI/Credential Manager), SSH 变量
+# 也不参与凭据选择 => 整块删除。升级重新复制上游脚本时同样删除这一段。
 
 # Local gateway settings (CLIProxyAPI). Built-in catalog IDs keep "(Low|Medium|High|XHigh)"
 # labels for effort gauges and send base model + thinkingConfig.thinkingLevel on the wire.

@@ -11,7 +11,7 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 | :--- | :--- | :--- |
 | 二进制补丁器 | `patch_agy_win.py` + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ 可用，`--probe/--apply/--revert` |
 | 运行时脚本 `title.sh` / `statusline.sh` | `title.sh` 原版原样运行；`statusline_win.sh` = 原版副本 + 3 处本机适配（上游 `statusline.sh` 零改动） | ✅ 实测运行 |
-| 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要；上游原版零改动，Windows 用副本 `hub-wrapper_win.sh`（二进制 fallback + Keychain 块平台守卫） | ✅ 可用 |
+| 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要；上游原版零改动，Windows 用副本 `hub-wrapper_win.sh`（二进制 fallback + 删除 macOS Keychain 块） | ✅ 可用 |
 | MCP `consult_gemini` | TCP loopback 适配（`consult_gemini/_compat.py`） | ✅ 已适配 |
 | 系统提示词模板覆盖 | `prompt_templates_win.py`（复用 `templates/`，PE 地址换算） | ✅ 已适配 |
 
@@ -105,8 +105,9 @@ VS Code 扩展若 spawn `~/.gemini/bin/agy`，还需把 `hub-wrapper_win.sh` 装
 ```
 
 `hub-wrapper_win.sh` 基于上游原版副本，仅 2 处本机适配：二进制 fallback（优先 `~/.local/bin/agy`，
-回退 `%LOCALAPPDATA%\agy\bin\agy.exe`）+ Keychain 块加 `launchctl` 存在性守卫（Windows 跳过）。
-实测 `zsh hub-wrapper_win.sh --version` 转发 agy.exe 输出 `1.5.18`。
+回退 `%LOCALAPPDATA%\agy\bin\agy.exe`）+ 删除 macOS Keychain/SSH 修复块（Windows 无 launchctl /
+security / Keychain，SSH 变量也不参与凭据选择）。实测 `zsh hub-wrapper_win.sh --version` 转发
+agy.exe 输出 `1.5.18`。
 
 ## 4. 二进制补丁
 
