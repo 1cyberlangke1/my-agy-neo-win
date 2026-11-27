@@ -416,6 +416,16 @@
       "patched": "9090418139686967689090",
       "domain": "thought-grouping",
       "note": "Site #52b: findLastToolGroupAbsIdx 里两处 jne 跳过 verbosity==high 的 thought 检查(cmp r10,4 + cmp [r9],\\\"high\\\"); NOP 掉这两个 jne(7522->9090 @0x3d610ea, 7519->9090 @0x3d610f5), 让所有 verbosity 都走 mov rbx,[rbx];test; jne return -1 的 thought 停止扫描; 对齐上游 b 直落读 thought 字段; 中间 cmp high 保留(结果无用); 前置 jne@0x3d610e2 依赖 cmp [r11+0x58],r15 保证 rbx 有效指针; 锚点全局唯一@0x3d610e2"
+    },
+    {
+      "id": "pending_no_phase_timer_shimmer_50j",
+      "strategy": "replace_at",
+      "anchor": "680100004889bc24c80000004084f6",
+      "delta_off": "0xf",
+      "original": "7409",
+      "patched": "9090",
+      "domain": "pending-line",
+      "note": "Site #50j: pendingLineView test sil,sil; je 0x3f8c3d4 (sil==0跳timer路径) 改为 2×NOP, 无条件落入空串快路径(xor ebx,ebx; xor eax,eax; jmp 0x3f8c48a), 抑制 activityPhaseTimer.elapsed 每阶段 shimmer(Thinking... 5s), 只保留 turn-wide aside; 对齐上游 NOP tbz gate; ⚠️先前误改成eb09(jmp强制走timer路径,语义相反)已修正为9090; 锚点含12B前缀+test sil,sil 全局唯一@0x3f8c3ba 不含被改字节"
     }
   ]
 }
