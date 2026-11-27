@@ -119,6 +119,7 @@ apply 时会生成 `<exe>.tplbak` 整文件备份，revert 从它恢复（字节
 - 机械层（probe/sites_diff）：只证明"改到了指定字节且未误伤周边"，**不等于语义正确**
 - TUI 快照 diff：行为层证据，覆盖 TUI 可见站点（用户提示横线、sticky header、CoT 头等）
 - wire diff：简单的 `say hi` 场景**看不到后端类站点**（#7b/#7d 的 token 上限）效果——那些代码路径需专门触发场景；不要把"无差异"误读为"补丁无效"或"补丁有效"
+- `/context` TUI 快照实测：显示 `Auto-compact at 512.0k tokens (overridden by AGY_CLI_AUTO_COMPACT_OVERRIDE=512K)`，证明 #7a/#7b 的"解除 256K 上限"语义在 Windows 上由 `hub-wrapper_win.sh` 导出环境变量实现（上游 v1.5.15+ 已用该机制取代旧二进制 clamp），此功能已覆盖，**无需二进制补丁**
 
 依赖：Windows 版验证工具用 `pywinpty`（仅 `probe_agy_win.py` 需要）；`capture_prompt_win.py` 是原作者 `capture_prompt.py` 的同盘符适配副本，上游原文件零改动。
 
