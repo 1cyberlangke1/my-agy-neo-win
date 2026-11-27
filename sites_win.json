@@ -406,6 +406,16 @@
       "patched": "9090909090",
       "domain": "cache-keepalive",
       "note": "Keepalive站点3b: beforeRequest 调用 trimLastBlock(5B call@0x389fa69) 改为 5×NOP, 保留完整 prompt prefix 供 keepalive 缓存; 调用后 rax 被覆盖返回值未用, NOP 安全; 对齐上游 bl trimLastBlock->NOP"
+    },
+    {
+      "id": "thought_never_joins_toolgroup_any_verbosity_52b",
+      "strategy": "replace_at",
+      "anchor": "0f859e0000004983fa04",
+      "delta_off": "0xa",
+      "original": "7522418139686967687519",
+      "patched": "9090418139686967689090",
+      "domain": "thought-grouping",
+      "note": "Site #52b: findLastToolGroupAbsIdx 里两处 jne 跳过 verbosity==high 的 thought 检查(cmp r10,4 + cmp [r9],\\\"high\\\"); NOP 掉这两个 jne(7522->9090 @0x3d610ea, 7519->9090 @0x3d610f5), 让所有 verbosity 都走 mov rbx,[rbx];test; jne return -1 的 thought 停止扫描; 对齐上游 b 直落读 thought 字段; 中间 cmp high 保留(结果无用); 前置 jne@0x3d610e2 依赖 cmp [r11+0x58],r15 保证 rbx 有效指针; 锚点全局唯一@0x3d610e2"
     }
   ]
 }
