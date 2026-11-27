@@ -1,8 +1,9 @@
 # agy-neo on Windows (x64) — 安装与运行
 
 Windows 移植的核心原则与上游一致：**低跟随成本**。上游升级 `agy.exe` 或 `.sh` 脚本时，
-本仓库的补丁器只需更新 `sites_win.json` 数据；运行时脚本则**直接复用上游原版**，
-通过安装缺失的 Unix 工具链让它们原样运行，而不是重写脚本（重写会带来持续同步负担）。
+本仓库的补丁器只需更新 `sites_win.json` 数据；运行时脚本则**上游原版零改动**——
+`title.sh` 装齐工具链后原样运行，`statusline.sh` / `hub-wrapper.sh` 复制成 `*_win.sh` 副本
+只改极少量本机适配点，而不是重写脚本（重写会带来持续同步负担）。升级时重新复制再套用适配点即可。
 
 ## 1. 组件状态
 
@@ -10,7 +11,7 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 | :--- | :--- | :--- |
 | 二进制补丁器 | `patch_agy_win.py` + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ 可用，`--probe/--apply/--revert` |
 | 运行时脚本 `title.sh` / `statusline.sh` | `title.sh` 原版原样运行；`statusline_win.sh` = 原版副本 + 3 处本机适配（上游 `statusline.sh` 零改动） | ✅ 实测运行 |
-| 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要；已加 Windows 二进制路径 fallback | ✅ 可用 |
+| 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要；上游原版零改动，Windows 用副本 `hub-wrapper_win.sh`（二进制 fallback + Keychain 块平台守卫） | ✅ 可用 |
 | MCP `consult_gemini` | TCP loopback 适配（`consult_gemini/_compat.py`） | ✅ 已适配 |
 | 系统提示词模板覆盖 | `prompt_templates_win.py`（复用 `templates/`，PE 地址换算） | ✅ 已适配 |
 
@@ -68,16 +69,18 @@ agy 从 `~/.gemini/antigravity-cli/settings.json` 读 `statusLine.command` / `ti
 （上游 `patch_agy.py --apply` 会在 Unix 上自动做这件事；Windows 用上面的补丁器二进制流程后，
 按本节手动同步脚本即可。）
 
-VS Code 扩展若 spawn `~/.gemini/bin/agy`，还需把 `hub-wrapper.sh` 装到该路径。Windows 上
-扩展固定 spawn 的是 `.exe`，可放一个同目录的 `agy.cmd` shim 转调：
+VS Code 扩展若 spawn `~/.gemini/bin/agy`，还需把 `hub-wrapper_win.sh` 装到该路径
+（复制时重命名为 `hub-wrapper.sh`）。Windows 上扩展固定 spawn 的是 `.exe`，可放一个同目录的
+`agy.cmd` shim 转调：
 
 ```bat
 @echo off
 "C:\msys64\usr\bin\zsh.exe" -c "~/.gemini/bin/hub-wrapper.sh %*"
 ```
 
-`hub-wrapper.sh` 已加 Windows fallback（二进制在 `%LOCALAPPDATA%\agy\bin\agy.exe`），
-原样运行即可完成网关路由与策略导出。
+`hub-wrapper_win.sh` 基于上游原版副本，仅 2 处本机适配：二进制 fallback（优先 `~/.local/bin/agy`，
+回退 `%LOCALAPPDATA%\agy\bin\agy.exe`）+ Keychain 块加 `launchctl` 存在性守卫（Windows 跳过）。
+实测 `zsh hub-wrapper_win.sh --version` 转发 agy.exe 输出 `1.5.18`。
 
 ## 4. 二进制补丁
 

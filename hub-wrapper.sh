@@ -6,10 +6,7 @@
 # do not reliably inherit ~/.zshrc. The updater accepts only the exact string "true".
 export AGY_CLI_DISABLE_AUTO_UPDATE=true
 
-# macOS: patched binary at ~/.local/bin/agy; Windows: installed at %LOCALAPPDATA%\agy\bin\agy.exe.
-# Prefer the macOS path when present, otherwise fall back to the Windows install.
 agy_bin=$HOME/.local/bin/agy
-[[ -x $agy_bin ]] || agy_bin="${LOCALAPPDATA:-$HOME/AppData/Local}/agy/bin/agy.exe"
 
 # Load policy from agy-neo.conf: native keepalive (AGY_CACHE_MAX_TOUCHES) and
 # auto-compaction threshold (AGY_CLI_AUTO_COMPACT_OVERRIDE).
