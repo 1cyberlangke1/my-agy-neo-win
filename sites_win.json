@@ -356,6 +356,18 @@
       "verify_after_off": 2,
       "domain": "color-scheme",
       "note": "Site #43: flush 首帧无条件进 focus enable 块. jne +0x35 -> jmp +0x35 同目标(0x3b72662 写2031字符串); x64 变成每帧写2031而非仅首帧, 写操作幂等无害; 对齐上游 tbnz->b"
+    },
+    {
+      "id": "step_to_message_user_input_unlimited_7d",
+      "symbol": "stepToMessage",
+      "strategy": "replace_bytes",
+      "func_off": "0x8c5",
+      "original": "488bbc2438020000",
+      "patched": "31ff909090909090",
+      "verify_after": "eb1183fa1775",
+      "verify_after_off": 8,
+      "domain": "context-window",
+      "note": "Site #7d: STEP_TYPE_USER_INPUT(0xe) 走 unlimited 不做64K截断. cmp edx,0xe 命中分支原本 mov rdi,[rsp+0x238](clamp槽,函数内唯一8B) -> xor edi,edi+6NOP, 与紧邻 0x17 unlimited 类型的 xor edi,edi 处理一致; 后续 test rdi,rdi; jg 不再跳入截断; 2字节分支跳转改法会让所有非0xe类型误入unlimited故弃用; 对齐上游 b.eq->b.ne 让0xe转zero-limit"
     }
   ]
 }
