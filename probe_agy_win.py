@@ -263,9 +263,36 @@ def diff_snapshots(outdir: Path) -> int:
     print(f"\n有差异的快照: {total} 个", flush=True)
     return total
 
+def _visible_text(raw: bytes) -> str:
+    """raw pty 字节 -> 去掉 ANSI 控制序列的纯文本, 供站点效果统计。"""
+    t = re.sub(rb"\x1b\[[?>=<]?[0-9;:]*[ -/]*[@-~]", b"", raw)
+    t = re.sub(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", b"", t)
+    return t.decode("utf-8", "replace")
+
+def evidence(outdir: Path) -> int:
+    """统计 stock vs patched 的可见站点效果(省略号/verb/横线等), 输出可证伪对照表。
+    返回不一致的指标数(0=全部符合预期)。"""
+    a = _visible_text((outdir / "stock" / "raw.bin").read_bytes())
+    b = _visible_text((outdir / "patched" / "raw.bin").read_bytes())
+    # (站点, 被统计的字符串, stock 应满足, patched 应满足)
+    checks = [
+        ("#50a pending_ellipsis", "...", lambda s: s.count("...") > 0, lambda s: s.count("...") == 0),
+        ("#50a pending_ellipsis", "…",   lambda s: s.count("…") == 0,   lambda s: s.count("…") > 0),
+        ("#51f thinking_label",   "Thinking", lambda s: s.count("Thinking") == 0, lambda s: s.count("Thinking") > 0),
+    ]
+    bad = 0
+    print("\n===== 站点效果证据 =====")
+    for site, token, want_a, want_b in checks:
+        ok = want_a(a) and want_b(b)
+        if not ok: bad += 1
+        print(f"  {'OK ' if ok else 'FAIL'} {site:<24} '{token}' stock={a.count(token)} patched={b.count(token)}")
+    print(f"\n证据检查: {len(checks)-bad}/{len(checks)} 通过")
+    return bad
+
 if __name__ == "__main__":
     stock, patched, outdir = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     print(f"mode={'fast' if FAST else 'normal'}, mock={THINK_GAP}s gap", flush=True)
     print("stock TUI...", flush=True); run_tui(stock, outdir / "stock", free_port())
     print("patched TUI...", flush=True); run_tui(patched, outdir / "patched", free_port())
     print("done, diff:", flush=True); diff_snapshots(outdir)
+    evidence(outdir)
