@@ -206,6 +206,16 @@
       "verify_after_off": 5,
       "domain": "tui-styles",
       "note": "Site #49d: halloween.init.0 唯一的 call theme.Register 改为 5*NOP, 停掉万圣节 logo 注册; 这样 theme.Resolve 返回 none, 让 Site #49f 走 Halloween 值作为 Gemini band; 对齐上游 bl theme.Register -> nop"
+    },
+    {
+      "id": "cot_header_arrow_to_star_9",
+      "strategy": "replace_at",
+      "anchor": "2054686f756768742050726f63657373",
+      "delta_off": "-0x3",
+      "original": "e296be",
+      "patched": "e288b4",
+      "domain": "cot-rendering",
+      "note": "Site #9: 唯一 ' Thought Process' 后缀字面量, 用负偏移-3回到首字节把 ▾(e296be) 改成 ∴(e288b4), 都是3字节UTF-8等长; 锚点用不含被改字节的后缀保证 apply 前后稳定(幂等); 上游 CoT 头 ▾ Thought... -> ∴ Thought..."
     }
   ]
 }
