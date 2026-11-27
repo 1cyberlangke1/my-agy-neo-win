@@ -1,0 +1,211 @@
+{
+  "_comment": "Windows(x86-64) 补丁点数据描述。低跟随成本核心: 上游/agy 升级时优先改本文件数据, 不改 patch_agy_win.py 代码。strategy=return_const 表示在函数入口写入 return 常量(覆盖前几条指令, 此时栈未改动, 安全)。",
+  "_schema": {
+    "id": "站点唯一标识",
+    "symbol": "TARGET_SYMBOLS/OPTIONAL_SYMBOLS 中的 key(符号名由 patch_agy 复用, 升级自动同步)",
+    "strategy": "补丁策略: return_const | replace_bytes",
+    "value": "return_const 的返回值(0=false); replace_bytes 时不用",
+    "verify_after": "补丁区之后的不变字节(十六进制); 用于确认落点正确、上游字节形状未漂移; apply 前后都稳定",
+    "verify_after_off": "锚点相对函数入口的偏移(默认=补丁长度)",
+    "domain": "站点分组",
+    "note": "人类可读说明"
+  },
+  "sites": [
+    {
+      "id": "isMonitorEnabled_false",
+      "symbol": "isMonitorEnabled",
+      "strategy": "return_const",
+      "value": 0,
+      "verify_after": "0f869f000000554889e5",
+      "verify_after_off": 4,
+      "domain": "tool-monitors",
+      "note": "return false 关闭所有 pre-tool monitor; 入口 cmp rsp,[r14+0x10] 后 jbe 栈检查; 补丁 31c090c3 覆盖整条 cmp(4B), 锚点取 jbe+序言; 此时未 push rbp, 直接 ret 安全"
+    },
+    {
+      "id": "canUpgradeTrailingThought_false",
+      "symbol": "canUpgradeTrailingThought",
+      "strategy": "return_const",
+      "value": 0,
+      "verify_after": "20ffffff4d3b6610",
+      "verify_after_off": 4,
+      "domain": "thought-grouping",
+      "note": "return false: thought 永不并入其后的 tool group; 入口 lea r12,[rsp-0xe0](8B) 被补丁前4B覆盖, 末字节 ret 先于残片执行; 锚点取 lea 残片+cmp"
+    },
+    {
+      "id": "isInFlightThinkingOnly_false",
+      "symbol": "isInFlightThinkingOnly",
+      "strategy": "return_const",
+      "value": 0,
+      "verify_after": "7667554889e5",
+      "verify_after_off": 4,
+      "domain": "activity-label",
+      "note": "return false: 运行时保持 thoughts 可见; 入口 cmp rsp,[r14+0x10](4B) 被整条覆盖, 锚点取 jbe+push rbp+mov rbp,rsp"
+    },
+    {
+      "id": "tool_marks_redirect",
+      "strategy": "mark_redirect",
+      "domain": "tool-marks",
+      "note": "动态解析全部 marker 字形引用点(●->⋆ / ○->⊹ / swarm ●->✦); circle 字面量从 RunningDot 内容推断, marker 函数从符号表取, 字形写 .text 尾部 cave; 完全动态跟随升级"
+    },
+    {
+      "id": "checkpoint_no_256k_clamp",
+      "symbol": "GetCheckpointConfig",
+      "strategy": "replace_bytes",
+      "func_off": "0x128",
+      "original": "be00e803000f42f2",
+      "patched": "89d6909090909090",
+      "verify_after": "89742450",
+      "verify_after_off": 8,
+      "domain": "context-window",
+      "note": "移除 checkpoint 256K(0x3e800)上限: 原 mov esi,0x3e800;cmovb esi,edx(=min(edx,256K)) 改为 mov esi,edx+NOP, 让阈值不设上限; 锚点 mov [rsp+0x50],esi"
+    },
+    {
+      "id": "canMerge_thought_never_joins_toolgroup",
+      "symbol": "canMergeConsecutiveThoughts",
+      "strategy": "replace_bytes",
+      "func_off": "0x178",
+      "original": "7549",
+      "patched": "eb49",
+      "verify_after": "488b8c2498010000",
+      "verify_after_off": 2,
+      "domain": "thought-grouping",
+      "note": "a thought never joins the tool group before it: isThoughtOnlyGroup=false 后, verbosity 长度!=6 的 jne false 分支改为无条件 jmp false(+0x1c3 xor eax,eax;leave;ret), 跳过 medium+tool_group 检查, 强制返回 false; 目标偏移不变(+0x49)"
+    },
+    {
+      "id": "maxTokensForStep_no_64k_clamp",
+      "symbol": "getMaxTokensForStep",
+      "strategy": "replace_bytes",
+      "func_off": "0x1f",
+      "original": "8b09",
+      "patched": "31c9",
+      "verify_after": "eb0231c9",
+      "verify_after_off": 2,
+      "domain": "context-window",
+      "note": "disable 64K USER_INPUT clamp: 读 maxTokens 的 mov ecx,[rcx] 改为 xor ecx,ecx(恒返回0=不clamp), 2字节等长; 对齐上游 mov x0,xzr 语义; 另一路径(+0x23)本就是 xor ecx,ecx, 两路汇聚 movsxd rcx,ecx 均得0; 锚点 jmp+xor"
+    },
+    {
+      "id": "code_comment_gray_flicker_free",
+      "strategy": "replace_at",
+      "anchor": "3c656e74727920747970653d22436f6d6d656e7422207374796c653d226974616c696320",
+      "delta_off": "0x24",
+      "original": "23393939393939",
+      "patched": "23393739373937",
+      "domain": "code-theme",
+      "note": "flicker-free dark comments: <entry type=\"Comment\" style=\"italic #999999\"/> 上下文内 #999999 -> #979797(7B等长), 该上下文全局唯一(其余9处#999999不动); #979797离246(#949494)最近, 消除map遍历随机导致的每16ms闪烁"
+    },
+    {
+      "id": "compacting_shows_plain_label",
+      "symbol": "activityCandidate",
+      "strategy": "replace_bytes",
+      "func_off": "0xf7",
+      "original": "7409",
+      "patched": "9090",
+      "verify_after": "488b5424486690eb58",
+      "verify_after_off": 2,
+      "domain": "pending-line",
+      "note": "Compacting shows its plain label: cmp rax,7(Compacting) 后的 je 专用compactingLabel 分支改为 NOP NOP, 让 kind==7 fall-through 到普通 label 路径(0x3f6eb1a); 对齐上游把 b.eq compacting 改为 NOP"
+    },
+    {
+      "id": "pending_ellipsis_pv",
+      "symbol": "pendingLineView",
+      "strategy": "replace_bytes",
+      "func_off": "0x3d6",
+      "original": "e6ed7200",
+      "patched": "02f07200",
+      "domain": "pending-line",
+      "note": "Site #50a: pendingLineView 的 concatstring2(text,\"...\") 的 lea rdi,[rip+disp] 改指向已有 …(file 0x46bacbc), 3字节等长; 文本后显示 … 而非 ..."
+    },
+    {
+      "id": "pending_ellipsis_fit1",
+      "symbol": "fitPendingLabel",
+      "strategy": "replace_bytes",
+      "func_off": "0x70",
+      "original": "ece77200",
+      "patched": "08ea7200",
+      "domain": "pending-line",
+      "note": "Site #50a: fitPendingLabel 第一处 concatstring2 的 ... -> … lea disp 重定向"
+    },
+    {
+      "id": "pending_ellipsis_fit2",
+      "symbol": "fitPendingLabel",
+      "strategy": "replace_bytes",
+      "func_off": "0x189",
+      "original": "d3e67200",
+      "patched": "efe87200",
+      "domain": "pending-line",
+      "note": "Site #50a: fitPendingLabel 第二处 concatstring2 的 ... -> … lea disp 重定向"
+    },
+    {
+      "id": "activity_stamp_every_busy_state",
+      "symbol": "refreshActivityLabel",
+      "strategy": "replace_bytes",
+      "func_off": "0x50",
+      "original": "4883fa077433",
+      "patched": "4883fa007533",
+      "verify_after": "4c8b8424b0000000",
+      "verify_after_off": 6,
+      "domain": "pending-line",
+      "note": "Site #50b: cmp rdx,7(仅Compacting);je stamp 改为 cmp rdx,0;jne stamp, 让 start 时间戳在每种 non-idle 状态都标记(turn开始), idle(kind==0)才清除; 支撑 pending line 的 elapsed 计时"
+    },
+    {
+      "id": "thinking_shows_label_not_snippet",
+      "symbol": "activityCandidate",
+      "strategy": "replace_bytes",
+      "func_off": "0x72",
+      "original": "7579",
+      "patched": "eb79",
+      "verify_after": "488b5424484c8b0a",
+      "verify_after_off": 2,
+      "domain": "pending-line",
+      "note": "Site #51f: cmp rax,3(Thinking) 后的 jne 专用LastThinkingSnippet分支改为 jmp 无条件跳过(kind==3也跳到kind==4检查), 最终落 AgentState.Label 显示 'Thinking' 而非重复 thought 段落; 对齐上游 v1.5.14+ b.ne->b; 2字节等长目标偏移不变(+0x79)"
+    },
+    {
+      "id": "cot_no_two_space_indent",
+      "symbol": "thoughtBodyRows",
+      "strategy": "replace_bytes",
+      "func_off": "0x1ae",
+      "original": "b902000000",
+      "patched": "b900000000",
+      "verify_after": "e808ca35fc",
+      "verify_after_off": 5,
+      "domain": "cot-rendering",
+      "note": "Site #10: 唯一 concatstring2 前的 mov ecx,2 是 2空格段落前缀长度, 改为 mov ecx,0(等长5B), CoT 正文段落去掉 2 空格缩进; 对齐上游 orr x2,xzr,#2 -> mov x2,xzr"
+    },
+    {
+      "id": "light_band_step_medium_49g",
+      "symbol": "renderPendingLight",
+      "strategy": "replace_bytes",
+      "func_off": "0xb7",
+      "original": "be50000000",
+      "patched": "be64000000",
+      "verify_after": "eb0ab828000000",
+      "verify_after_off": 5,
+      "domain": "tui-styles",
+      "note": "Site #49g: medium速度 mov eax,0x28;mov esi,0x50(80ms步长) 改 esi=0x64(100ms), 让 running light band 每100ms走一列而非80ms; 对齐上游 mov x4,#80->#100"
+    },
+    {
+      "id": "light_band_step_default_49g",
+      "symbol": "renderPendingLight",
+      "strategy": "replace_bytes",
+      "func_off": "0xc3",
+      "original": "be50000000",
+      "patched": "be64000000",
+      "verify_after": "4c8b623090",
+      "verify_after_off": 5,
+      "domain": "tui-styles",
+      "note": "Site #49g: 默认速度第二处 mov esi,0x50->0x64(100ms步长), 与medium配对; 对齐上游第二处 mov x4,#80->#100"
+    },
+    {
+      "id": "halloween_no_theme_register_49d",
+      "symbol": "halloweenInit0",
+      "strategy": "replace_bytes",
+      "func_off": "0x20",
+      "original": "e8fbcbb7ff",
+      "patched": "9090909090",
+      "verify_after": "c9c3",
+      "verify_after_off": 5,
+      "domain": "tui-styles",
+      "note": "Site #49d: halloween.init.0 唯一的 call theme.Register 改为 5*NOP, 停掉万圣节 logo 注册; 这样 theme.Resolve 返回 none, 让 Site #49f 走 Halloween 值作为 Gemini band; 对齐上游 bl theme.Register -> nop"
+    }
+  ]
+}
