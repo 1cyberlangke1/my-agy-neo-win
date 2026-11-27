@@ -186,7 +186,11 @@ def run_tui(binary, out, port):
         while not stop.is_set():
             try: chunk = proc.read(65536)   # str
             except EOFError: q.put(None); return
-            except Exception: return
+            except Exception as e:
+                # 停止信号引发的异常是正常的; 其它异常入队让主逻辑可见, 不静默掩盖
+                if not stop.is_set():
+                    q.put(f"<READ_ERROR:{type(e).__name__}:{e}>")
+                return
             raw.extend(chunk.encode("utf-8", "replace")); q.put(chunk)
     threading.Thread(target=reader, daemon=True).start()
 
@@ -197,6 +201,8 @@ def run_tui(binary, out, port):
             try: chunk = q.get(timeout=timeout)
             except queue.Empty: return
             if chunk is None: return
+            if chunk.startswith("<READ_ERROR:"):
+                raise RuntimeError(chunk)   # 读取错误可见, 不静默掩盖
             text = chunk   # pywinpty 已解码为 str
             if "\x1b]11;?" in text: proc.write("\x1b]11;rgb:0000/0000/0000\x1b\\")
             if "\x1b[c" in text or "\x1b[0c" in text: proc.write("\x1b[?62;22c")
@@ -213,8 +219,11 @@ def run_tui(binary, out, port):
         (out / "final.txt").write_text(screen.dump(), encoding="utf-8")
     finally:
         stop.set()
-        try: proc.terminate(force=True)
-        except Exception: pass
+        # 进程可能已自行退出, 此时 terminate 抛异常是正常的; 不掩盖其它异常
+        try:
+            proc.terminate(force=True)
+        except (OSError, EOFError):
+            pass
         server.shutdown(); server.server_close()
         (out / "raw.bin").write_bytes(raw)
         shutil.rmtree(root, ignore_errors=True)
