@@ -56,6 +56,11 @@ if __name__ == "__main__":
             continue
         print(f"  path stock  : {sp.split('?')[0]}", flush=True)
         print(f"  path patched: {pp.split('?')[0]}", flush=True)
+        # 保存原始请求体, 供反复 diff 无需重跑 agy
+        dump = Path(__file__).resolve().parent / ".cache" / "wire-win"
+        dump.mkdir(parents=True, exist_ok=True)
+        (dump / f"{model}-stock.json").write_text(json.dumps(sb, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+        (dump / f"{model}-patched.json").write_text(json.dumps(pb, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
         # 规范化: 时间戳/UUID/workspace 用原作者的 normalize mask 掉, 只留真实站点差异
         na = cp.normalize(json.dumps(sb, ensure_ascii=False, sort_keys=True), s_work)
         nb = cp.normalize(json.dumps(pb, ensure_ascii=False, sort_keys=True), p_work)
