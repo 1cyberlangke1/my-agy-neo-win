@@ -51,6 +51,7 @@ _CAVE_RESERVED = (
     (0xD5EF958, 0xD5EF97B),   # #7b MaxTokenLimit 清零 cave(35B)
     (0xD5EF980, 0xD5EF9A9),   # #24 整宽背景条 cave(37B + 4B 标记)
     (0xD5EF9F0, 0xD5EFA00),   # #22 暗淡 chevron 字符串(google_i 尾 16B)
+    (0xD5EFD8F, 0xD5EFDA4),   # #16 PromptChevron Faint 桩(malloc_h 空洞 21B)
 )
 
 
@@ -3460,6 +3461,83 @@ def _resolve_site22(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     ]
 
 
+_S16_STUB_FO = 0xD5EFD8F        # malloc_h 空洞自由段首(49B 全 CC), 桩占 21B, 尾部留给 #14/#17
+_S16_LEA = bytes.fromhex("488d8424e0150100")    # lea rax,[rsp+0x115e0](渲染串头, 8B)
+_S16_STUB = (
+    bytes.fromhex("48834c240820")       # or qword [rsp+8],0x20     props |= faint
+    + bytes.fromhex("48834c244020")     # or qword [rsp+0x40],0x20  attrs |= faint
+    + bytes.fromhex("488d8424e8150100") # lea rax,[rsp+0x115e8](call 占 8B, 原串头 +8)
+    + b"\xc3"                            # ret
+)
+
+
+def _resolve_site16(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """#16: 输入框 `>` chevron 用原生 Faint(\\x1b[2m> \\x1b[22m)。
+
+    input=PE 字节 + 符号表; output=[(stub 站点, cave fo, 21B), (call 站点 ×3, lea fo, 13B)];
+    预期=stock 与已补丁二进制都能定位(幂等), 结构不符时报错。
+
+    等价依据(上游: resolveStyles 里 PromptChevron 样式构造时折入 props/attrs bit 0x20):
+      x64 里 promptChevron 的三条渲染分支都先把 Style 拷到 [rsp](Style.Render 的接收者)
+      再 `lea rax,[rsp+0x115e0](串头); call Render`。把三条分支的这条 8B lea 改成
+      `call stub + 3×nop`: stub 进来后 [rsp]=返回地址 => 接收者在 [rsp+8](props@+0,
+      attrs@+0x38), 给两者 OR 上 faint 位(0x20)再取串头 ret 回去, 与上游"样式本身带
+      Faint"渲染出完全相同的 `\\x1b[2m> \\x1b[22m`(零宽/属性位一致, 不新增 Go 调用)。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    extra = pe_backend.locate_symbols_pe(data, {"model.PromptModel.promptChevron"})
+    if "model.PromptModel.promptChevron" not in extra:
+        raise PatchError("#16 缺少符号 model.PromptModel.promptChevron")
+    f0, f1 = extra["model.PromptModel.promptChevron"]
+
+    stub_rva = pe_backend.file_off_to_rva(secs, _S16_STUB_FO)
+    if stub_rva is None:
+        raise PatchError("#16 stub 位置不在任何段内")
+
+    # 三个分支各一条 lea(8B); 已补丁形态是 call(5B)+3×90, 目标固定为 stub。
+    # 两种形态都要能定位(幂等): lea 直接 find; call 扫 e8 rel32 且目标是 stub_rva。
+    call_sites: list[int] = []
+    pos = f0
+    while pos < f1:
+        k = data.find(_S16_LEA, pos, f1)
+        if k < 0:
+            break
+        call_sites.append(k)
+        pos = k + 1
+    pos = f0
+    while pos < f1 - 5:
+        k = data.find(b"\xe8", pos, f1)
+        if k < 0:
+            break
+        rel = struct.unpack_from("<i", data, k + 1)[0]
+        tgt_rva = pe_backend.file_off_to_rva(secs, k) + 5 + rel
+        if tgt_rva == stub_rva:
+            call_sites.append(k)
+        pos = k + 1
+    if len(call_sites) != 3:
+        raise PatchError(f"#16 lea 命中 {len(call_sites)} 处(期望3): {[hex(h) for h in call_sites]}")
+    patched = {}
+    for k in call_sites:
+        call_rva = pe_backend.file_off_to_rva(secs, k)
+        rel = stub_rva - (call_rva + 5)
+        patched[k] = b"\xe8" + struct.pack("<i", rel) + b"\x90" * 3
+
+    cur_stub = bytes(data[_S16_STUB_FO : _S16_STUB_FO + len(_S16_STUB)])
+    if cur_stub not in (_S16_STUB, b"\xcc" * len(_S16_STUB)):
+        raise PatchError(f"#16 stub 位置被占用@{hex(_S16_STUB_FO)}: {cur_stub.hex()}")
+
+    return [
+        ({"id": "prompt_chevron_faint_stub_16", "domain": "tui-styles",
+          "note": "#16 PromptChevron Faint 桩: props/attrs |= 0x20 + 取串头(21B, malloc_h 空洞)"},
+         _S16_STUB_FO, _S16_STUB),
+    ] + [
+        ({"id": f"prompt_chevron_faint_call16_{i + 1}", "domain": "tui-styles",
+          "note": "#16 promptChevron 渲染分支: lea 串头 -> call stub(接收者加 Faint)"},
+         k, patched[k])
+        for i, k in enumerate(call_sites)
+    ]
+
+
 _S24_MAGIC = b"S24\x01"
 _S24_CODE = 37
 
@@ -3651,6 +3729,8 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_site7b(data, funcs))
         elif strategy == "site22_chevron":
             resolved.extend(_resolve_site22(data, funcs))
+        elif strategy == "site16_chevron_faint":
+            resolved.extend(_resolve_site16(data, funcs))
         elif strategy == "site24_fullwidth":
             resolved.extend(_resolve_site24(data, funcs))
         elif strategy == "site49k_blank_row":
