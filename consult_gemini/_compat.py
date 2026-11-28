@@ -3,7 +3,7 @@
 All platform-specific branches live here so the upstream hub/service files stay
 close to their original shape. On Unix every helper delegates to the exact
 original primitive; on Windows it substitutes an equivalent that avoids the
-known traps (os.kill(pid, 0) terminates on Windows, Proactor loop has no
+known traps (os.kill(pid, 0) terminates on Windows, the Selector loop has no
 connect_read_pipe, asyncio has no AF_UNIX server on Windows, fcntl is absent).
 """
 from __future__ import annotations
@@ -33,15 +33,54 @@ def default_agy_bin() -> str:
 
 
 def install_event_loop_policy() -> None:
-    """Call before asyncio.run(): Windows Proactor cannot connect_read_pipe and
-    is unreliable with subprocess PIPE; the Selector loop supports both.
+    """Call before asyncio.run(): the MCP stdio server needs
+    loop.connect_read_pipe(sys.stdin.buffer), which on Windows only the
+    Proactor loop implements (Selector raises NotImplementedError). The
+    Proactor loop also covers the hub daemon's TCP server and subprocess
+    spawning, so it is set explicitly on Windows; Unix keeps the default.
 
     Input: none (reads process platform). Output: none.
-    Expected: on Windows the global loop policy becomes WindowsSelector;
+    Expected: on Windows the global loop policy becomes WindowsProactor;
     on Unix the default policy is left untouched.
     """
-    if IS_WINDOWS and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    if IS_WINDOWS and hasattr(asyncio, "WindowsProactorEventLoopPolicy"):
+        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+
+
+async def connect_stdin_reader(reader: asyncio.StreamReader) -> None:
+    """Attach sys.stdin.buffer to `reader` for the MCP stdio server.
+
+    Unix: loop.connect_read_pipe as before. Windows: neither loop can do it —
+    Selector has no connect_read_pipe at all, and the Proactor's IOCP rejects
+    the synchronous anonymous pipes subprocess.PIPE creates (WinError 6) — so
+    a daemon thread pumps the buffer into the reader via call_soon_threadsafe.
+
+    Input: the StreamReader the caller reads lines from. Output: none.
+    Expected: reader.readline() yields every stdin line on both platforms;
+    feed_eof() on EOF/error so the read loop terminates like the Unix path.
+    """
+    import sys
+    import threading
+
+    loop = asyncio.get_running_loop()
+    if not IS_WINDOWS:
+        protocol = asyncio.StreamReaderProtocol(reader)
+        await loop.connect_read_pipe(lambda: protocol, sys.stdin.buffer)
+        return
+
+    def pump() -> None:
+        try:
+            while True:
+                chunk = sys.stdin.buffer.read1(65536)
+                if not chunk:
+                    break
+                loop.call_soon_threadsafe(reader.feed_data, chunk)
+        except OSError:
+            pass
+        finally:
+            loop.call_soon_threadsafe(reader.feed_eof)
+
+    threading.Thread(target=pump, daemon=True, name="mcp-stdin").start()
 
 
 def spawn_detached(argv: list[str], cwd: str, env: dict[str, str]) -> subprocess.Popen:

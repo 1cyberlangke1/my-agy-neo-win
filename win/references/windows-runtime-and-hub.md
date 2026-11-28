@@ -45,15 +45,26 @@ powerline（含 `main*` 脏标记）。升级时：重新复制上游脚本 → 
 | Unix domain socket | TCP loopback + 端口文件（`cleanup_addr` 管端口文件生命周期） |
 | `fcntl.flock` | `msvcrt.locking`（`InstanceLock`） |
 | `os.kill(pid, 0)` 探活 | `OpenProcess` + `GetExitCodeProcess`（误杀风险：pid 复用） |
-| `asyncio.add_signal_handler` / `connect_read_pipe` | `WindowsSelectorEventLoopPolicy`（`install_event_loop_policy`） |
+| `asyncio.add_signal_handler` | `signal.signal(SIGINT)` 置位（`install_stop_signals`） |
+| `loop.connect_read_pipe(sys.stdin.buffer)` | 后台线程 `read1` 泵入 `StreamReader.feed_data`（`connect_stdin_reader`） |
+| 默认事件循环 | `WindowsProactorEventLoopPolicy`（`install_event_loop_policy`） |
 | `start_new_session=True` | `creationflags=DETACHED_PROCESS \| CREATE_NEW_PROCESS_GROUP`（`spawn_detached`） |
 | 默认二进制 `~/.local/bin/agy` | `%LOCALAPPDATA%\agy\bin\agy.exe`（`default_agy_bin`） |
 | `os.symlink` token | `shutil.copy2`（`link_or_copy_token`） |
 | sqlite 只读 URI | `Path.as_uri()` + mode=ro（`sqlite_readonly_uri`） |
 | SIGTERM/SIGINT 停止信号 | 事件置位轮询（`install_stop_signals`） |
 
+⚠ stdin 泵的坑（两轮实测）：MCP stdio 服务器最初直接 `connect_read_pipe`，在
+`WindowsSelectorEventLoopPolicy` 下抛 `NotImplementedError`（Selector 根本没有该 API——
+当初的注释写反了）；切 Proactor 后又因 `subprocess.PIPE` 的匿名管道是**同步句柄**、
+IOCP 拒收而抛 `WinError 6 句柄无效`。Windows 上两种循环都无法直接包 `sys.stdin.buffer`，
+唯一等效实现是守护线程读 stdin（`read1` 保证不凑满 64KB 才交）→
+`call_soon_threadsafe(feed_data)`，EOF/错误时 `feed_eof`。
+
 其余（`hub.py` 的会话路由 / `mcp_server.py` 的协议 / `service.py` 的 agy 会话管理 /
-`usage_db.py`）语义不变。验证脚本 `test_mcp_win.py` 全绿。
+`usage_db.py`）语义不变。验证：`test_mcp_win.py` 全绿 + stdio `initialize` 握手返回
+`serverInfo={consult-gemini, 1.1.0}` + 注册进 `~/.gemini/config/mcp_config.json`
+（冒烟见 win/README.md §5）。
 
 ## 3. Statusline glyphs need a Nerd Font
 

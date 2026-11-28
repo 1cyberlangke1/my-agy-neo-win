@@ -251,6 +251,20 @@ FAIL: StatusLineData.cache_keepalive missing;
 ## 5. MCP consult_gemini
 
 `consult_gemini/_compat.py` 已处理平台差异：Unix socket → TCP loopback、`fcntl` → `msvcrt`、
-`os.kill(pid,0)` → `OpenProcess` 探活（避免误杀）、事件循环切 `WindowsSelector`、
+`os.kill(pid,0)` → `OpenProcess` 探活（避免误杀）、事件循环用 Proactor（Selector 无
+`connect_read_pipe`）、stdin 由后台线程泵入 `StreamReader`（Windows 两种循环都无法直接
+包 `sys.stdin.buffer`，见 references/windows-runtime-and-hub.md §2）、
 agy 默认路径 `%LOCALAPPDATA%\agy\bin\agy.exe`。MCP 客户端走标准 stdio JSON-RPC，
 VS Code 扩展端无需改动。
+
+本机安装（照上游 `--apply` 的安装清单）：
+
+1. `~/.gemini/bin/`：`hub-wrapper.sh`（= `win/hub-wrapper_win.sh` 副本）+ `agy.cmd`
+   shim（`zsh.exe hub-wrapper.sh %*`）——上游把 hub-wrapper 装成 `~/.gemini/bin/agy`，
+   Windows 需要 `.cmd` 后缀才能被 spawn。冒烟：`agy.cmd --version` → `1.5.18` exit0。
+   VS Code 扩展若要求无后缀的 `agy`，Windows 侧 spawn 本身不支持（扩展未官方支持 Windows），
+   以 `agy.cmd` 为准。
+2. MCP 注册：`~/.gemini/config/mcp_config.json` 的 `mcpServers` 加
+   `"consult_gemini": {"command": <python.exe>, "args": ["D:\\Git_Repository\\agy-neo\\consult_gemini_mcp.py"]}`
+   （与文件里 agy 自管的 notebooks/playwright 条目同格式）。冒烟：stdio `initialize`
+   握手返回 `serverInfo={consult-gemini,1.1.0}`。
