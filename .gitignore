@@ -9,6 +9,9 @@ dist/
 # Local machine environment notes (not for publication).
 AGENTS.md
 
+# Session handoff notes (local only).
+HANDOFF.md
+
 # Google's originals, captured from the binary for local review; never published.
 templates/*/stock/
 templates/*/go_generated.md
