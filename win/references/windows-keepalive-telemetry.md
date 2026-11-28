@@ -145,3 +145,39 @@ monotonic wall (`bit 63` set) → `((wall >> 30) & (1<<33 - 1)) + ext + wallToIn
 single return then tail-jumps through the session-affinity reader, which stores `g_val` into
 `[rax+0x148]` and returns `rax` unchanged. `json:"cache_keepalive,omitempty"` comes from the
 injected `abi.Name` tag, so the status line sees the field without any change to the Go source.
+
+On stock Windows the trailing slot is a zero-sized struct (always zero), but
+`BuildStatusLineData` has one pointer-style read of it (`bsl+0x8AA`,
+`488bbf48010000` = `mov rdi,[rdi+0x148]`). `keepalive_field_consumer_nil` fixes that single
+read to nil (`31ff9090909090`), which is byte-for-byte the stock empty-value semantics and is
+what makes the slot free to carry the packed word — without it, any non-zero value in
+`[rax+0x148]` crashes the TUI.
+
+## 6. Routing (#2 / #3a, strategy `keepalive_routing`)
+
+Two macOS routing sites have x64 equivalents located by "unique in-function sequence +
+self-describing magic", so both stock and patched forms relocate (idempotent):
+
+- **#2 — nil FeatureProvider still registers keepalive** (`keepAlives nil guard`):
+  the guard after the resolver returns is redirected into a 17-byte stub (magic `K2\x01`)
+  that clears the slot and falls through to `keepAlivePings` unconditionally.
+- **#3a — subagents never keepalive**: requests carrying `parent_cascade_id` take an
+  unconditional early return (magic `K3\x01` marks the patched form).
+
+## 7. Pitfalls recorded on this machine
+
+- **State register**: hook stubs must pass `state` in `r9d` (`41 b9 ..`), never `ecx` —
+  the hooked functions still hold live pointers in `rcx` at the hijack point, and
+  `mov ecx,state` before the replayed store turned `scheduleNextPingLocked`'s
+  `mov [rcx+0x58],rax` into a write to `0x59` (silent exit, no panic text).
+- **`leave; ret` is never overwritten** beyond the two epilogue bytes; the stubs replay a
+  ≥5-byte instruction and resume after it (§3).
+- **Save only what survives**: a hook must preserve only registers the replayed instruction
+  still needs after the hook (`sched`: `rax,rcx`; `stop`: `rax,rbx`; ping exits: none).
+
+## 8. Version history
+
+- v1.5.18: all eleven macOS `cache-keepalive` semantics landed on x64 (writer cave in
+  `trimLastBlock`, two `.data` page-tail globals, `keepAlivePings` → `AGY_CACHE_MAX_TOUCHES`,
+  field injection + nil consumer, six state hooks + BSL read, two routing sites).
+  Live probe reports `keepalive(state=1,left=12)`.

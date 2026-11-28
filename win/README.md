@@ -9,11 +9,14 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 
 | 组件 | Windows 方案 | 状态 |
 | :--- | :--- | :--- |
-| 二进制补丁器 | `patch_agy_win.py` + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ 可用，`--probe/--apply/--revert` |
+| 二进制补丁器 | `patch_agy_win.py` + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ **上游 149 个二进制站点全部落地**（51 配置展开 167 站点），`--probe/--apply/--revert` |
 | 运行时脚本 `title.sh` / `statusline.sh` | `title.sh` 原版原样运行；`statusline_win.sh` = 原版副本 + 3 处本机适配（上游 `statusline.sh` 零改动） | ✅ 实测运行 |
 | 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要；上游原版零改动，Windows 用副本 `hub-wrapper_win.sh`（二进制 fallback + 删除 macOS Keychain 块） | ✅ 可用 |
 | MCP `consult_gemini` | TCP loopback 适配（`consult_gemini/_compat.py`） | ✅ 已适配 |
 | 系统提示词模板覆盖 | `prompt_templates_win.py`（复用 `templates/`，PE 地址换算） | ✅ 已适配 |
+
+按语义分篇的站点文档见 `references/`：补丁引擎总览、palette 与排版、CoT 渲染、
+待办行、keepalive 遥测、运行时脚本与 hub、模板覆盖，共 7 篇。
 
 ## 1b. `win/` 目录结构
 
@@ -35,7 +38,13 @@ win/
 ├── statusline_win.sh            statusline.sh 的本机适配副本
 ├── hub-wrapper_win.sh           hub-wrapper.sh 的本机适配副本
 └── references/
-    └── windows-keepalive-telemetry.md
+    ├── windows-patch-engine.md             补丁引擎：PE/pclntab/策略/cave/形状指纹/验证
+    ├── windows-palette-typography.md       #12–#25 palette 与工具行排版
+    ├── windows-cot-rendering.md            #9–#10/#52b/#53/#54 CoT 渲染与思考折叠
+    ├── windows-pending-line.md             #49/#50/#51/#56 待办行（呼吸星/动词/旁注）
+    ├── windows-keepalive-telemetry.md      keepalive 遥测
+    ├── windows-runtime-and-hub.md          运行时脚本与 consult-gemini hub
+    └── windows-prompt-templates.md         系统提示词模板覆盖
 ```
 
 上游文件（`patch_agy.py`、`probe_agy.py`、`prompt_templates.py`、`templates/`）仍在仓库根，
