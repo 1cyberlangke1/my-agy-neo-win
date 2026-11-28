@@ -16,7 +16,7 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 | 系统提示词模板覆盖 | `prompt_templates_win.py`（复用 `templates/`，PE 地址换算） | ✅ 已适配 |
 
 按语义分篇的站点文档见 `references/`：补丁引擎总览、palette 与排版、CoT 渲染、
-待办行、keepalive 遥测、运行时脚本与 hub、模板覆盖，共 7 篇。
+待办行、keepalive 遥测、运行时脚本与 hub、模板覆盖、审查与遥测逆向，共 8 篇。
 
 ## 1b. `win/` 目录结构
 
@@ -44,7 +44,8 @@ win/
     ├── windows-pending-line.md             #49/#50/#51/#56 待办行（呼吸星/动词/旁注）
     ├── windows-keepalive-telemetry.md      keepalive 遥测
     ├── windows-runtime-and-hub.md          运行时脚本与 consult-gemini hub
-    └── windows-prompt-templates.md         系统提示词模板覆盖
+    ├── windows-prompt-templates.md         系统提示词模板覆盖
+    └── windows-monitoring-teardown.md      审查与遥测体系逆向（isMonitorEnabled 总闸定性）
 ```
 
 上游文件（`patch_agy.py`、`probe_agy.py`、`prompt_templates.py`、`templates/`）仍在仓库根，
