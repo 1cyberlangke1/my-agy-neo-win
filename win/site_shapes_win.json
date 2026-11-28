@@ -83,6 +83,12 @@
  "keepalive_field_inject": [
   "5c21acc962a75b39"
  ],
+ "keepalive_nil_provider_routing": [
+  "f2e1a0c880d2c4fb"
+ ],
+ "keepalive_nil_provider_stub": [
+  "6bdfc13e6d76cd42"
+ ],
  "keepalive_ping_exhausted": [
   "8550d48481c1f901"
  ],
@@ -103,6 +109,9 @@
  ],
  "keepalive_sched_hook": [
   "3a863f3257538995"
+ ],
+ "keepalive_skip_subagents": [
+  "b3675b53cbd41068"
  ],
  "keepalive_stop_hook": [
   "3916d86ebebe1038"

@@ -583,6 +583,12 @@
       "note": "#keepalive 把 modelapiccpa 原生 keepalive 遥测打包进 StatusLineData.CacheKeepalive(打包格式/会话亲和/四态语义与上游一致; x64 用 .data 末页活字节 + trimLastBlock code cave)"
     },
     {
+      "id": "keepalive_routing",
+      "strategy": "keepalive_routing",
+      "domain": "cache-keepalive",
+      "note": "#2/#3a: nil FeatureProvider 也注册 keepalive(把 nil 守卫改成清槽直通); 带 parent_cascade_id 的 subagent 一律跳过 keepalive(上游把条件分支改成无条件 early return)"
+    },
+    {
       "id": "site51_drip_partial",
       "strategy": "site51_stub",
       "domain": "cot-rendering",

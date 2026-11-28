@@ -1789,6 +1789,118 @@ def _resolve_keepalive(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[t
     return sites
 
 
+# #2/#3a: keepalive 的两处路由。形状留在代码里, 定位走"函数内唯一序列 + 自描述 magic",
+# 使 apply 前后(original / patched 两种形态)都能重新定位 -> 幂等。
+_K2_HEAD = bytes.fromhex("4885c0")              # test rax,rax            (resolver 返回的 provider)
+_K2_STOCK = bytes.fromhex("31c031c9eb5e")       # xor eax,eax; xor ecx,ecx; jmp past keepAlivePings
+_K2_MAGIC = b"K2\x01"
+_K2_STUB_LEN = 17                                # 见下方装配
+_K3_HEAD = bytes.fromhex("4084f60f85")          # test sil,sil; jne early_ret
+_K3_NOP_MAGIC = b"K3\x01"
+
+
+def _resolve_keepalive_routing(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """#2/#3a: nil FeatureProvider 也走 keepAlivePings; 带 parent_cascade_id 的 subagent 一律跳过 keepalive。
+
+    input=PE 字节 + 符号表; output=[(stub, fo, 字节), (重定向, fo, 字节), (subagent 跳过, fo, 字节)];
+    预期=stock 与已补丁二进制都能定位, 结构不符时报错。
+
+    等价依据(上游):
+      #2  Generate 在 keepAlivePings 前用 cbnz 守卫 resolver/FeatureProvider 为 nil 的情况, 上游把
+          "nil 就跳过去"改成 "把 provider 槽清 nil、credits 置 0, 再直接跳到 keepAlivePings 调用"。
+          x64 里 provider 槽是 [rsp+0x40]/[rsp+0x70], credits 字节是 [rsp+0x37]; 这里同样清零两个槽,
+          再跳到 `mov [rsp+0x37],al`(al 由 xor 得 0), 让 stock 的 call 序列原样执行。
+      #3a  beforeRequest 里 parent_cascade_id 非空才走到 `test sil,sil; jne early_ret`; 上游把那条
+          条件分支改成无条件 early return, 等于"所有 subagent 都不注册 keepalive"。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    rva = lambda fo: pe_backend.file_off_to_rva(secs, fo)
+    for sym in ("ccpaGenerate", "keepAlivePings", "keepAlivesBeforeRequest"):
+        if sym not in funcs:
+            raise PatchError(f"[keepalive_routing] 缺少符号 {sym}")
+    gen_lo, gen_hi = funcs["ccpaGenerate"]
+    brq_lo, brq_hi = funcs["keepAlivesBeforeRequest"]
+
+    sites: list[tuple[dict, int, bytes]] = []
+
+    # --- #2: nil provider 也走 keepAlivePings ---
+    kp_calls = _calls_to(data, gen_lo, gen_hi, funcs["keepAlivePings"][0])
+    if len(kp_calls) != 1:
+        raise PatchError(f"[#2] Generate 里 keepAlivePings 调用点 {len(kp_calls)} 处(期望1)")
+    kp_call = kp_calls[0]
+    stage_fo = kp_call - 0x0E                        # `mov [rsp+0x37],al` (call 前 0xE: movzx/mov 序列之前)
+    if bytes(data[stage_fo : stage_fo + 4]) != bytes.fromhex("88442437"):
+        raise PatchError(f"[#2] keepAlivePings 前不是 credits 落槽: {data[stage_fo:stage_fo + 4].hex()}")
+
+    guards = [
+        k for k in range(gen_lo, gen_hi - len(_K2_HEAD))
+        if bytes(data[k : k + len(_K2_HEAD)]) == _K2_HEAD
+        and (bytes(data[k + 3 : k + 5]) == b"\x75\x06" or data[k + 3] == 0xE9)
+    ]
+    if len(guards) != 1:
+        raise PatchError(f"[#2] test rax,rax 守卫 {len(guards)} 处(期望1): {[hex(g) for g in guards]}")
+    guard_fo = guards[0] + 3                          # 分支指令起点
+    reg_fo = guard_fo + 2                             # 6 字节回退段起点(=原 xor 序列)
+    magic_at = data.find(_K2_MAGIC, gen_lo, gen_hi)
+    if data[reg_fo] == 0xE9:
+        # 已补丁: 回退段被 jmp 覆盖(守卫的 jne 仍在, 只改它落下来的路径)
+        if magic_at < 0:
+            raise PatchError("[#2] 已重定向但找不到 stub magic")
+        stub_fo = magic_at - _K2_STUB_LEN
+        jmp_rel = struct.unpack_from("<i", data, reg_fo + 1)[0]
+        if stub_fo != pe_backend.rva_to_file_off(secs, rva(reg_fo) + 5 + jmp_rel):
+            raise PatchError("[#2] 重定向目标与 stub 位置不一致")
+    else:
+        if bytes(data[reg_fo : reg_fo + len(_K2_STOCK)]) != _K2_STOCK:
+            raise PatchError(f"[#2] 回退段字节异常: {data[reg_fo:reg_fo + 6].hex()}")
+        if magic_at >= 0:
+            raise PatchError("[#2] 未重定向却存在 stub magic")
+        stub_fo = _find_fn_padding(data, gen_hi, _K2_STUB_LEN + len(_K2_MAGIC))
+        if bytes(data[stub_fo : stub_fo + _K2_STUB_LEN + len(_K2_MAGIC)]) != b"\xcc" * (_K2_STUB_LEN + len(_K2_MAGIC)):
+            raise PatchError(f"[#2] stub 落点不是 INT3 填充@{hex(stub_fo)}")
+
+    stub_rva = rva(stub_fo)
+    blk = _X64Block(stub_rva)
+    blk.raw(b"\x31\xc0")                              # xor eax,eax
+    blk.raw(b"\x48\x89\x44\x24\x40")                  # mov [rsp+0x40],rax  (provider 的 itab 槽)
+    blk.raw(b"\x48\x89\x44\x24\x70")                  # mov [rsp+0x70],rax  (provider 的 data 槽)
+    blk.jmp(rva(stage_fo))                            # 回到 stock: mov [rsp+0x37],al; 重载槽; call keepAlivePings
+    stub = blk.build()
+    if len(stub) != _K2_STUB_LEN:
+        raise PatchError(f"[#2] stub 长度 {len(stub)} != {_K2_STUB_LEN}")
+    sites.append(({"id": "keepalive_nil_provider_stub", "domain": "cache-keepalive",
+                   "note": "#2 stub: 把 provider 槽清 nil 并回到 stock 的 credits 落槽 + keepAlivePings 调用"},
+                  stub_fo, stub + _K2_MAGIC))
+    redirect2 = x64codec.jmp_rel32(_IMAGE_BASE + rva(reg_fo), _IMAGE_BASE + stub_rva) + b"\x90"
+    sites.append(({"id": "keepalive_nil_provider_routing", "domain": "cache-keepalive",
+                   "note": "#2 modelapiccpa.(*Client).Generate -> nil FeatureProvider 也注册 keepalive(上游把 nil 守卫改成直通)"},
+                  reg_fo, redirect2))
+
+    # --- #3a: subagent 一律跳过 keepalive ---
+    magic3 = data.find(_K3_NOP_MAGIC, brq_lo, brq_hi)
+    if magic3 >= 0:
+        skip_fo = magic3 - 5
+        if data[skip_fo] != 0xE9:
+            raise PatchError(f"[#3a] magic 前不是 jmp: {data[skip_fo:skip_fo + 5].hex()}")
+        early = skip_fo + 5 + struct.unpack_from("<i", data, skip_fo + 1)[0]
+    else:
+        hits = [k for k in range(brq_lo, brq_hi)
+                if bytes(data[k : k + len(_K3_HEAD)]) == _K3_HEAD]
+        if len(hits) != 1:
+            raise PatchError(f"[#3a] test sil,sil 守卫 {len(hits)} 处(期望1): {[hex(h) for h in hits]}")
+        skip_fo = hits[0]
+        early = skip_fo + 9 + struct.unpack_from("<i", data, skip_fo + 5)[0]
+    if not (brq_lo <= early < brq_hi):
+        raise PatchError(f"[#3a] early return 越出函数: {hex(early)}")
+    if bytes(data[early : early + 7]) != bytes.fromhex("31c031dbc990c3"):
+        raise PatchError(f"[#3a] early return 形状异常: {data[early:early + 7].hex()}")
+    redirect3 = x64codec.jmp_rel32(_IMAGE_BASE + rva(skip_fo), _IMAGE_BASE + rva(early)) + _K3_NOP_MAGIC
+    sites.append(({"id": "keepalive_skip_subagents", "domain": "cache-keepalive",
+                   "note": "#3a modelapiccpa.(*keepAlives).beforeRequest -> parent_cascade_id 非空(=subagent) 时无条件 early return"},
+                  skip_fo, redirect3))
+    return sites
+
+
 def _resolve_site7b(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
     """#7b: config.applyFeatureProviderCheckpointOverrideConfig 里把 expCp.MaxTokenLimit 清零。
 
@@ -2896,6 +3008,8 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_site54(data, funcs))
         elif strategy == "keepalive_telemetry":
             resolved.extend(_resolve_keepalive(data, funcs))
+        elif strategy == "keepalive_routing":
+            resolved.extend(_resolve_keepalive_routing(data, funcs))
         elif strategy == "site7b_cave":
             resolved.extend(_resolve_site7b(data, funcs))
         elif strategy == "site22_chevron":
