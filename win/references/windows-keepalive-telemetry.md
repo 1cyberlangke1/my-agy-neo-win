@@ -187,9 +187,39 @@ self-describing magic", so both stock and patched forms relocate (idempotent):
   probe's original `ts > 1.7e9` floor passed that bogus value — the check is now
   `now-3600 < ts <= now+3600`.
 
-## 8. Version history
+## 8. End-to-end ping verification (`probe_agy_win.py live --ka-wait`)
+
+The default `live` probe finishes in ~2 min and never crosses the 270 s ping timer, so it
+proves scheduling (`state=1,left=12`) but not emission. `--ka-wait` closes that gap:
+
+- after turn 1 the probe idles **290 s** (event-driven pump keeps the TUI alive), past the
+  270 s timer;
+- turn 2 waits for `Second answer` to reach the screen (up to 90 s) instead of a fixed
+  5 s — after a long idle the TUI/gateway cold-start is slow enough that a fixed wait
+  screenshots mid-stream (`⡿ Generating…`), which stock also reproduces, i.e. a harness
+  artifact, not a patch regression;
+- the probe asserts a ping reached the gateway: `generationConfig.maxOutputTokens == 1`,
+  `labels.prompt_cache_keep_alive == "true"`, `labels.request_id` contains `-keepalive-`,
+  and the same `sessionId` as the main turn (the SessionId-affinity patch covers pings);
+- `AGY_PROBE_DUMP=<dir>` now also writes `requests.jsonl` (every gateway request as
+  `{path, body}`) for forensics.
+
+Verified on the installed v1.5.18 binary: `request_id=c03-…-keepalive-1`,
+`maxOutputTokens=1`, 50 KB full-prefix replay, turn 2 / DEC 2031 / light code theme all
+still green after the ping.
+
+**Why `touches == 0` is correct**: `beforeRequest` rebuilds the `keepAlive` map entry on
+every main turn (`mallocgcSmallScanNoHeader…` + `mapassign_faststr` before
+`0x389fd3d`'s `pingsLeft` store — same Go source as macOS), so `pingsSent` resets to 0
+with each turn. A non-zero touch count is only observable while the status line renders
+between a ping and the next main turn; the probe never redraws during the idle window,
+and the upstream macOS writer uses the same claim/verify rule (patch_agy.py: `pingsSent
+== 0` claims `lo32`, background ping verifies it).
+
+## 9. Version history
 
 - v1.5.18: all eleven macOS `cache-keepalive` semantics landed on x64 (writer cave in
   `trimLastBlock`, two `.data` page-tail globals, `keepAlivePings` → `AGY_CACHE_MAX_TOUCHES`,
   field injection + nil consumer, six state hooks + BSL read, two routing sites).
-  Live probe reports `keepalive(state=1,left=12)`.
+  Live probe reports `keepalive(state=1,left=12)`; `--ka-wait` additionally observes a real
+  ping (`-keepalive-1`, `maxOutputTokens=1`, same sessionId) crossing the 270 s timer.

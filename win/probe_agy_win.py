@@ -571,8 +571,9 @@ def _stock_prompt(backup: Path, version: str, old_backup: Path, old_version: str
     return "READ", f"{what} differ from v{old_version}: diff templates/v{old_version}/stock templates/v{version}/stock"
 
 
-def run_live_probe(binary: Path) -> tuple[bool, str]:
-    """Single-session gateway PTY probe verifying SessionId, native keepalive telemetry, DEC 2031, and `/thinking` orthogonality."""
+def run_live_probe(binary: Path, ka_wait: bool = False) -> tuple[bool, str]:
+    """Single-session gateway PTY probe verifying SessionId, native keepalive telemetry, DEC 2031, and `/thinking` orthogonality.
+    ka_wait=True: 空闲 290s 让 keepalive ping 真实发出并断言其到达网关(升级闭环语义层第五步, 全程约 7 分钟)。"""
     reqs: list[tuple[str, dict]] = []
     turn_idx = [0]
 
@@ -716,6 +717,9 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
             raise EOFError("pty closed before turn 1")
         pump(5.0)  # Windows 上 TUI/渲染比 macOS 慢, 留足流式+收尾时间
         turn1_dump = screen.dump()
+        if ka_wait:
+            # 实验注入: 空闲 290s (>270s keepalive ping 定时器), 事件驱动 pump 保持 TUI 存活
+            pump(290)
 
         # Switch to /thinking on and run Turn 2 -> expanded body + closing header with 25 tokens
         if not _write_or_close(proc, "/thinking on\r"):
@@ -723,7 +727,15 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
         pump(1.0)
         if not _write_or_close(proc, "second\r"):
             raise EOFError("pty closed before turn 2")
-        pump(5.0)
+        # 等到 turn 2 真正完成: 长空闲后 TUI/网关冷启动可达数十秒, 固定 5s 会截在 Generating/Triangulating
+        # 中途(stock 复现 => 截屏时机问题, 非补丁回归); "Second answer" 上屏 = 响应流式完成, 90s 兜底
+        t2_deadline = time.time() + (90.0 if ka_wait else 5.0)
+        while True:
+            pump(2.0 if ka_wait else t2_deadline - time.time())
+            if ka_wait and "Second answer" in screen.dump():
+                break
+            if not ka_wait or time.time() >= t2_deadline:
+                break
         turn2_dump = screen.dump()
 
         # DEC Mode 2031 live dark -> light switch
@@ -765,6 +777,10 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
                 ("light", light_dump), ("context", context_dump), ("raw", raw_text),
             ):
                 (dump_dir / f"{dump_name}.txt").write_text(dump_text, encoding="utf-8")
+            # 网关请求取证: 每行 {path, body}; ka_wait 时可人工核对 keepalive ping 的 request_id/字段
+            with (dump_dir / "requests.jsonl").open("w", encoding="utf-8") as fh:
+                for p, b in reqs:
+                    fh.write(json.dumps({"path": p, "body": b}, ensure_ascii=False) + "\n")
         shutil.rmtree(root, ignore_errors=True)
 
     failures: list[str] = []
@@ -773,6 +789,17 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
     main_reqs = [b for p, b in reqs if "streamGenerateContent" in p and len(json.dumps(b)) >= 12000]
     if not main_reqs or not all(b.get("sessionId") for b in main_reqs):
         failures.append(f"SessionId missing on gateway request(s) ({len(main_reqs)} reqs)")
+    if ka_wait:
+        # keepalive ping e2e: 主 turn 后空闲 290s, 网关必须收到 maxOutputTokens=1 的缓存保温重放请求
+        # (输出/预期: labels.request_id 以 "-keepalive-<n>" 结尾 + prompt_cache_keep_alive=true + 与主 turn 同 sessionId)
+        pings = [b for p, b in reqs
+                 if (b.get("generationConfig") or {}).get("maxOutputTokens") == 1
+                 and (b.get("labels") or {}).get("prompt_cache_keep_alive") == "true"
+                 and "-keepalive-" in str((b.get("labels") or {}).get("request_id") or "")]
+        if not pings:
+            failures.append(f"keepalive ping never reached the gateway ({len(reqs)} reqs captured)")
+        elif main_reqs and pings[0].get("sessionId") != main_reqs[0].get("sessionId"):
+            failures.append("keepalive ping sessionId differs from main turn (cache affinity broken)")
     ka_vals = [j["cache_keepalive"] for j in sl_lines if j.get("cache_keepalive")]
     if not ka_vals:
         failures.append("StatusLineData.cache_keepalive missing")
@@ -785,7 +812,10 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
             failures.append(f"unexpected cache_keepalive=(state={st}, left={left}, touches={touches}, ts={ts}, now={now_epoch})")
     if not any(j.get("context_window", {}).get("context_window_size", 0) >= 1_000_000 for j in sl_lines):
         failures.append("StatusLineData context_window_size < 1M")
-    if "Auto-compact at 512" not in context_dump or "AGY_CLI_AUTO_COMPACT_OVERRIDE=512K" not in context_dump:
+    # 换行容错: TUI 行折行会把 "AGY_CLI_AUTO_COMPACT_OVERRIDE=512K" 拆到两行, 逐字匹配会假警报
+    # (两侧都折叠空白后再比; needle 也折叠, 故 "Auto-compact at 512" 写成无空格形态)
+    _ctx_flat = "".join(context_dump.split())
+    if "Auto-compactat512" not in _ctx_flat or "AGY_CLI_AUTO_COMPACT_OVERRIDE=512K" not in _ctx_flat:
         failures.append("/context missing native Auto-compact 512K override row")
     if "\x1b[?2031h" not in raw_text or osc_after <= osc_before or "bg=237" not in turn1_dump or "bg=254" not in light_dump:
         _h = "\x1b[?2031h" in raw_text
@@ -810,7 +840,12 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
 
     if failures:
         return False, "; ".join(failures)
-    return True, "SessionId, keepalive(state=1,left=12), 512K auto-compact, DEC 2031 (237->254 + light code), /thinking off|on orthogonal"
+    detail = "SessionId, keepalive(state=1,left=12), 512K auto-compact, DEC 2031 (237->254 + light code), /thinking off|on orthogonal"
+    if ka_wait:
+        _ping = next(b for b in main_reqs if (b.get("generationConfig") or {}).get("maxOutputTokens") == 1
+                     and "-keepalive-" in str((b.get("labels") or {}).get("request_id") or ""))
+        detail += f", keepalive ping e2e (request_id={(_ping.get('labels') or {}).get('request_id')}, maxOutputTokens=1)"
+    return True, detail
 
 
 def rehearse(stock: Path | None, old: Path | None, workdir: Path | None, no_tui: bool) -> int:
@@ -950,6 +985,8 @@ def main() -> int:
     tui.add_argument("--settings", type=json.loads, default={}, help="extra settings.json keys, as JSON")
     live = sub.add_parser("live", help="verify SessionId, keepalive telemetry, DEC 2031, and /thinking orthogonality")
     live.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
+    live.add_argument("--ka-wait", action="store_true",
+                      help="idle 290s after turn 1 so the keepalive ping actually fires; assert it reached the gateway (~7 min)")
     reh = sub.add_parser("rehearse", help="rehearse an upgrade on copies: fetch, resolve, patch, probe")
     reh.add_argument("--stock", type=Path, help="a clean binary of the new release (default: fetch it if one is newer)")
     reh.add_argument("--old", type=Path, help="the clean binary to compare with (default: the installed version's .orig)")
@@ -963,7 +1000,7 @@ def main() -> int:
     if args.command == "wire":
         return 1 if any(v.startswith("FAILED") for v in run_wire(args.binary, args.models).values()) else 0
     if args.command == "live":
-        ok, detail = run_live_probe(args.binary)
+        ok, detail = run_live_probe(args.binary, ka_wait=args.ka_wait)
         print(("ok: " if ok else "FAIL: ") + detail)
         return 0 if ok else 1
     if args.command == "rehearse":
