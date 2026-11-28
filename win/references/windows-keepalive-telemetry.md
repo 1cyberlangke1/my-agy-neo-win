@@ -133,9 +133,15 @@ bits 50..51  state: 0 clear, 1 live, 2 exhausted, 3 failed
   trajectory hash and `g_val` before publishing.
 
 `time.Time` produces the timestamp through the same arithmetic as the macOS writer:
-monotonic wall (`bit 63` set) → `((wall >> 30) & (1<<33 - 1)) + ext + wallToInternal`, else
-`ext`, then `- unixToInternal` (`wallToInternal = 0xdd7b17f80`,
+monotonic wall (`bit 63` set) → `((wall >> 30) & (1<<33 - 1)) + wallToInternal`, else
+`ext` (seconds since year 1), then `- unixToInternal` (`wallToInternal = 0xdd7b17f80`,
 `unixToInternal = 0xe7791f700`), clamp negatives to zero and mask to 34 bits.
+
+⚠ On a monotonic `time.Time`, `ext` is the **monotonic reading** (nanoseconds since process
+start), not a wall-clock second count — Go's `sec()` is `wallToInternal + sec1885` only.
+Adding `ext` in that branch turned `refreshedAt` into a ~year-2221 timestamp (the session's
+uptime ≈ 6.14 s showed up as +6.14e9 s), and the statusline's cache TTL countdown displayed
+`102353381.6m`.
 
 ## 5. Exposing the field
 
@@ -174,6 +180,12 @@ self-describing magic", so both stock and patched forms relocate (idempotent):
   ≥5-byte instruction and resume after it (§3).
 - **Save only what survives**: a hook must preserve only registers the replayed instruction
   still needs after the hook (`sched`: `rax,rcx`; `stop`: `rax,rbx`; ping exits: none).
+- **No `ext` in the monotonic branch** (§4): the writer once computed
+  `refreshedAt = sec1885 + ext + wallToInternal - unixToInternal`; on a monotonic time
+  `ext` is the monotonic nanosecond reading, so a ~6 s uptime shifted the timestamp ~194
+  years into the future and `statusline.sh`'s TTL countdown showed `102353381.6m`. The
+  probe's original `ts > 1.7e9` floor passed that bogus value — the check is now
+  `now-3600 < ts <= now+3600`.
 
 ## 8. Version history
 

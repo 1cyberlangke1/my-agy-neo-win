@@ -121,6 +121,44 @@ VS Code 扩展若 spawn `~/.gemini/bin/agy`，还需把 `hub-wrapper_win.sh` 装
 security / Keychain，SSH 变量也不参与凭据选择）。实测 `zsh hub-wrapper_win.sh --version` 转发
 agy.exe 输出 `1.5.18`。
 
+## 3b. 本机配置速查（环境变量 / conf / 字体）
+
+### 环境变量（用户级，`setx` 后新开终端生效）
+
+| 变量 | 本机当前值 | 作用 |
+| :--- | :--- | :--- |
+| `AGY_CLI_DISABLE_AUTO_UPDATE` | `true` | 关闭 agy 自动更新（升级后需重新打补丁） |
+| `AGY_CLI_AUTO_COMPACT_OVERRIDE` | `384K` | 自动压缩阈值；**直接覆盖模型原生窗口**，设 512K 会盖住 384K 窗口的模型 |
+| `AGY_CACHE_MAX_TOUCHES` | （不设，默认 4） | keepalive 触底次数；设 `0` 禁用 keepalive |
+
+改法：`setx AGY_CLI_AUTO_COMPACT_OVERRIDE 384K`；删除用
+`REG delete HKCU\Environment /F /V AGY_CLI_AUTO_COMPACT_OVERRIDE`。
+
+### `~/.gemini/antigravity-cli/agy-neo.conf`（策略文件）
+
+`CACHE_KEEPALIVE=on` / `CACHE_TTL=5m` / `CACHE_MAX_TOUCHES=4` / `AUTO_COMPACT_WINDOW=384K`。
+由 `hub-wrapper.sh` 导出，**仅在环境变量未设置时生效**——显式环境变量优先。终端直接跑
+`agy`（不经过 wrapper）只认环境变量，所以上面的 `setx` 是主配置入口。
+
+### `settings.json`（statusLine / title 命令）
+
+见 §3。command 必须写**绝对路径**（`~` 会被 MSYS2 zsh 展开成 `/home/<user>`，见 §3 的坑）。
+
+### 状态栏字形字体（Nerd Font，豆腐块的解药）
+
+`statusline.sh` 使用 Nerd Font v3 字形（`\ue0b0` 分隔符、`\uf040` 铅笔、`\uf017` 时钟等）。
+没装 Nerd Font 时 Windows Terminal 默认的 Cascadia Mono 画不出这些字形 → 方块问号：
+
+1. 装一个 Nerd Font（本机已装 JetBrainsMono Nerd Font，用户级注册表
+   `HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts` +
+   `%LOCALAPPDATA%\Microsoft\Windows\Fonts\`，无需管理员）；
+2. Windows Terminal 设置 `profiles.defaults.font.face` 指向它
+   （本机已配 `"JetBrainsMono Nerd Font"`，WT 配置文件在
+   `%LOCALAPPDATA%\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json`）；
+3. **整个关掉 WT 重开**（字体和配置在 WT 启动时加载）。
+
+VS Code 内置终端同理：`terminal.integrated.fontFamily`: `"JetBrainsMono Nerd Font"`。
+
 ## 4. 二进制补丁
 
 在本仓库根目录执行（补丁脚本都在 `win/` 下）：

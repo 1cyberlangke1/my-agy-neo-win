@@ -55,7 +55,19 @@ powerline（含 `main*` 脏标记）。升级时：重新复制上游脚本 → 
 其余（`hub.py` 的会话路由 / `mcp_server.py` 的协议 / `service.py` 的 agy 会话管理 /
 `usage_db.py`）语义不变。验证脚本 `test_mcp_win.py` 全绿。
 
-## 3. 版本历史
+## 3. Statusline glyphs need a Nerd Font
+
+`statusline.sh` renders Nerd Font v3 glyphs (`U+E0B0` powerline separator, `U+F040` pencil,
+`U+F017` clock, ...). Without a Nerd Font installed and selected in the terminal profile the
+separators render as tofu boxes. On this machine: JetBrainsMono Nerd Font (user-level
+registry + `%LOCALAPPDATA%\Microsoft\Windows\Fonts`) and Windows Terminal
+`profiles.defaults.font.face = "JetBrainsMono Nerd Font"`; close and reopen WT to load both.
+
+Two more Windows-specific pitfalls in the command string: it must be an absolute path
+(`~` expands to `/home/<user>` under MSYS2 zsh when agy runs `cmd /c`), and PowerShell
+masks the bug by expanding `~` itself before agy ever sees it.
+
+## 4. Version history
 
 - v1.5.18：三脚本跑通（title 原版 / statusline+hub-wrapper 副本适配）；MCP 全组件
   适配完成，`test_mcp_win.py` 全绿。
