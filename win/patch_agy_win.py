@@ -52,6 +52,7 @@ _CAVE_RESERVED = (
     (0xD5EF980, 0xD5EF9A9),   # #24 整宽背景条 cave(37B + 4B 标记)
     (0xD5EF9F0, 0xD5EFA00),   # #22 暗淡 chevron 字符串(google_i 尾 16B)
     (0xD5EFD8F, 0xD5EFDA4),   # #16 PromptChevron Faint 桩(malloc_h 空洞 21B)
+    (0xD5EF9A9, 0xD5EF9F0),   # #14 选中行 Reverse 桩(google_i 洞空段 51B; .text 尾洞禁放 CALL 目标)
 )
 
 
@@ -3538,6 +3539,69 @@ def _resolve_site16(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     ]
 
 
+_S14_STUB_FO = 0xD5EF9A9         # google_i 洞空段(0xd5ef9a9..0xd5ef9f0, 71B), 桩占 51B
+_S14_STUB_RVA = 0xF8D01A9        # = _S14_STUB_FO - 0xd5ef800 + 0xf8d0000
+_S14_STYLE_DISP = 0xB40          # stub 内参数 Style 基址 = [rsp+0xb38+8](call 后 rsp 下移 8)
+_S14_STORE = bytes.fromhex("48899c24c80d0000")  # highlight+0x1d mov [rsp+0xdc8],rbx (8B)
+# stub: 重放 store + 改参数 Style: props/attrs 清 fg|bg(0xC00) 置 reverse(0x08)
+_S14_STUB = (
+    bytes.fromhex("48899c24d00d0000")            # mov [rsp+0xdd0],rbx  (原指令, rsp 已下移 8)
+    + bytes.fromhex("4881a424400b0000fff3ffff")  # and qword [rsp+0xb40],0xfffff3ff  props 清 fg|bg
+    + bytes.fromhex("48838c24400b000008")        # or  qword [rsp+0xb40],0x08        props |= reverse
+    + bytes.fromhex("4881a424780b0000fff3ffff")  # and qword [rsp+0xb78],0xfffff3ff  attrs 清 fg|bg
+    + bytes.fromhex("48838c24780b000008")        # or  qword [rsp+0xb78],0x08        attrs |= reverse
+    + b"\xc3"
+)
+
+
+def _resolve_site14(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """#14: 选中行用原生 Reverse 替代硬编码 BG(4)+FG(15)。
+
+    input=PE 字节 + 符号表; output=[(stub 站点, google_i 洞 fo, 51B), (redirect 站点, highlight+0x1d, 8B)];
+    预期=stock 与已补丁二进制都能定位(幂等)。
+
+    等价依据(上游: resolveStyles 把 Styles[+0x62e8] 选中样式改成 Reverse(true)+色 nil):
+      x64 里该样式的唯一消费者 model.(*selectionState).highlight 在入口处把参数 Style
+      (0x288B, 位于 rbp+0x10 => prologue 后 [rsp+0xb38]) 拷进行路径([rsp+0x5e0])和表格路径
+      ([rsp](传给 highlightTable))。在两条拷贝发生前(入口 +0x1d, 原指令是 spill rbx)插一个
+      call 桩, 桩里重放原 spill 并直接改参数 Style 的 props/attrs: 清 fg|bg 位(0xC00)后
+      Render 不再发颜色码, 置 reverse 位(0x08)后渲染 \\x1b[7m..\\x1b[27m —— 与上游
+      "样式本身是 Reverse+色 nil" 渲染结果一致。参数 Style 在调用者栈帧上, 清 iface 无需
+      写屏障; 桩不调用任何 Go 函数, 无 GC safepoint 问题(同 #16 已验证模式)。
+
+    ⚠ 桩必须落在 google_i/malloc_h 等 .text 之外的 R-X 洞: CALL 进 .text 尾洞(最后一个
+      pclntab 函数之后)会让 GC/栈扫描把桩 PC 错归属到最后一个函数上, TUI 启动即静默退出
+      (实测: 同样的桩在 .text 尾 0x46b8daf 必死, 在 google_i 0xf8d01a9 全绿)。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    extra = pe_backend.locate_symbols_pe(data, {"model.(*selectionState).highlight"})
+    if "model.(*selectionState).highlight" not in extra:
+        raise PatchError("#14 缺少符号 model.(*selectionState).highlight")
+    f0, _f1 = extra["model.(*selectionState).highlight"]
+
+    stub_rva = pe_backend.file_off_to_rva(secs, _S14_STUB_FO)
+    if stub_rva != _S14_STUB_RVA:
+        raise PatchError(f"#14 stub rva 计算不符: {stub_rva} != {_S14_STUB_RVA}")
+    cur_stub = bytes(data[_S14_STUB_FO : _S14_STUB_FO + len(_S14_STUB)])
+    if cur_stub not in (_S14_STUB, b"\xcc" * len(_S14_STUB)):
+        raise PatchError(f"#14 stub 位置被占用@{hex(_S14_STUB_FO)}: {cur_stub.hex()}")
+
+    red_fo = f0 + 0x1D
+    cur = bytes(data[red_fo : red_fo + 8])
+    site_rva = pe_backend.file_off_to_rva(secs, red_fo)
+    patched = b"\xe8" + struct.pack("<i", stub_rva - (site_rva + 5)) + b"\x90" * 3
+    if cur != _S14_STORE and cur != patched:
+        raise PatchError(f"#14 redirect 字节不符@{hex(red_fo)}: {cur.hex()}")
+    return [
+        ({"id": "selection_reverse_stub_14", "domain": "tui-styles",
+          "note": "#14 选中行 Reverse 桩: 重放 rbx spill + 参数 Style props/attrs 清 fg|bg 置 reverse (51B, .text 尾洞)"},
+         _S14_STUB_FO, _S14_STUB),
+        ({"id": "selection_reverse_redirect_14", "domain": "tui-styles",
+          "note": "#14 highlight 入口 spill 指令 -> call stub(参数 Style 在两路拷贝前被改)"},
+         red_fo, patched),
+    ]
+
+
 _S24_MAGIC = b"S24\x01"
 _S24_CODE = 37
 
@@ -3731,6 +3795,8 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_site22(data, funcs))
         elif strategy == "site16_chevron_faint":
             resolved.extend(_resolve_site16(data, funcs))
+        elif strategy == "site14_selection_reverse":
+            resolved.extend(_resolve_site14(data, funcs))
         elif strategy == "site24_fullwidth":
             resolved.extend(_resolve_site24(data, funcs))
         elif strategy == "site49k_blank_row":

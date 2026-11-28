@@ -625,6 +625,12 @@
       "note": "#16 输入框 `>` chevron 原生 Faint(props/attrs |= 0x20, 上游在 resolveStyles 构造时折入的 x64 等价)"
     },
     {
+      "id": "site14_selection_reverse",
+      "strategy": "site14_selection_reverse",
+      "domain": "tui-styles",
+      "note": "#14 选中行原生 Reverse(props/attrs 清 fg|bg 置 reverse, 上游 Styles[+0x62e8] 构造改写的 x64 消费侧等价)"
+    },
+    {
       "id": "site_palette",
       "strategy": "site_palette",
       "domain": "palette-typography",
