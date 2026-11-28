@@ -1002,6 +1002,191 @@ def _resolve_site58(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     ]
 
 
+_S53_BLOCK_STOCK = bytes.fromhex(
+    "488b8c2480140100"      # mov rcx,[rsp+0x11480]   前缀长度
+    "488d3d83525a01"        # lea rdi,[rip+sep]       分隔串
+    "be01000000"            # mov esi,1
+    "4989c0"                # mov r8,rax              正文指针
+    "4989d9"                # mov r9,rbx              正文长度
+    "31c0"                  # xor eax,eax             buf=nil
+    "488b9c2448290200"      # mov rbx,[rsp+0x22948]   前缀指针
+)
+
+
+def _resolve_site53(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """Sites #53a-d: 展开态思考块 —— 运行中只长正文, 收尾才落 `∴ Thought for ...` 行。
+
+    input=PE 字节 + 符号表; output=5 个站点(空标题 / 块顺序 / 去装饰 / 两条格式串);
+    预期=stock 与已补丁二进制都能定位, 结构不符时报错。
+
+    等价依据(上游 `stepContent` 的 #53a-d):
+      上游 full 分支有两处「运行中就 bail」, bail 把 header 的 (ptr,len) 存成 xzr 再
+      `b body`, 于是块 = header("") + "\\n" + body; #53d 再把块顺序换成 body + "\\n" + header,
+      运行中因此只剩正文, 收尾时 `∴ Thought for ...` 落在正文之后。
+      x64 同一块在 stepContent+0x700 起:
+        +0x963 `test rsi,rsi; je <无 token 分支>`  —— rsi=0(还没收尾) 仍会造时长标题
+        +0xB09 起 prefix = "▾ Thinking" + header, 再 "+" 正文(header 在前)
+      等价做法:
+        1. je 改跳 +0xA4F(把 header 存成空串的现成路径) => 运行中无标题;
+        2. A 块 +0xBEE / B 块 +0x1196 的 36B 里把 concatstring3 的两组实参对调
+           => body + "\\n" + 收尾行(收尾行措辞保持 stock, 与上游只换位置一致)。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    rva = lambda fo: pe_backend.file_off_to_rva(secs, fo)
+    if "stepContent" not in funcs:
+        raise PatchError("[#53] 缺少符号 stepContent")
+    sc0 = funcs["stepContent"][0]
+
+    out: list[tuple[dict, int, bytes]] = []
+
+    # 1. 运行中(未收尾) -> 空标题
+    je_at = sc0 + 0x963
+    empty_at = sc0 + 0xA4F
+    cur = bytes(data[je_at : je_at + 6])
+    if bytes(data[empty_at : empty_at + 2]) != b"\x31\xdb":
+        raise PatchError(f"[#53] 空标题路径不在原位: {bytes(data[empty_at:empty_at+2]).hex()}")
+    je_patched = b"\x0f\x84" + struct.pack("<i", empty_at - (je_at + 6))
+    je_stock = b"\x0f\x84" + struct.pack("<i", sc0 + 0xA42 - (je_at + 6))
+    if cur not in (je_stock, je_patched):
+        raise PatchError(f"[#53] 运行中判定形态不符@{hex(je_at)}: {cur.hex()}")
+    out.append(
+        ({"id": "site53_running_empty_header", "domain": "cot-rendering",
+          "note": "#53c: 未收尾的思考不造标题(test rsi,rsi 的 je 直接跳到把 header 存空的路径)"},
+         je_at, je_patched)
+    )
+
+    # 2. 块顺序: body + "\n" + header
+    blk_at = sc0 + 0xBEE
+    cur_blk = bytes(data[blk_at : blk_at + 36])
+    sep_disp = struct.unpack_from("<i", data, blk_at + 8 + 3)[0]          # lea rdi,[rip+sep]
+    blk_patched = (
+        bytes.fromhex("4c8b8c2480140100")      # mov r9,[rsp+0x11480]  前缀长度
+        + b"\x48\x8d\x3d" + struct.pack("<i", sep_disp)
+        + bytes.fromhex("be01000000")          # mov esi,1
+        + bytes.fromhex("4889d9")              # mov rcx,rbx           正文长度
+        + bytes.fromhex("4889c3")              # mov rbx,rax           正文指针
+        + bytes.fromhex("31c0")                # xor eax,eax
+        + bytes.fromhex("4c8b842448290200")    # mov r8,[rsp+0x22948]  前缀指针
+    )
+    if len(blk_patched) != 36:
+        raise PatchError(f"[#53] 块重排长度 {len(blk_patched)}B != 36B")
+    if cur_blk not in (_S53_BLOCK_STOCK, blk_patched):
+        raise PatchError(f"[#53] 块形态不符@{hex(blk_at)}: {cur_blk.hex()}")
+    out.append(
+        ({"id": "site53_block_body_then_header", "domain": "cot-rendering",
+          "note": "#53d: 展开块的顺序改成 body + \"\\n\" + header(上游同款对调)"},
+         blk_at, blk_patched)
+    )
+
+    # B 块(整段重渲染)顺序: body + "\n" + 收尾行(与 A 块同一套对调)
+    b2_at = sc0 + 0x1196
+    cur_b2 = bytes(data[b2_at : b2_at + 36])
+    sep2 = struct.unpack_from("<i", data, b2_at + 8 + 3)[0]
+    b2_patched = (
+        bytes.fromhex("4c8b8c2478140100")      # mov r9,[rsp+0x11478]
+        + b"\x48\x8d\x3d" + struct.pack("<i", sep2)
+        + bytes.fromhex("be01000000")
+        + bytes.fromhex("4889d9")              # mov rcx,rbx
+        + bytes.fromhex("4889c3")              # mov rbx,rax
+        + bytes.fromhex("31c0")
+        + bytes.fromhex("4c8b842440290200")    # mov r8,[rsp+0x22940]
+    )
+    b2_stock = (
+        bytes.fromhex("488b8c2478140100")
+        + b"\x48\x8d\x3d" + struct.pack("<i", sep2)
+        + bytes.fromhex("be01000000")
+        + bytes.fromhex("4989c0")
+        + bytes.fromhex("4989d9")
+        + bytes.fromhex("31c0")
+        + bytes.fromhex("488b9c2440290200")
+    )
+    if cur_b2 not in (b2_stock, b2_patched):
+        raise PatchError(f"[#53] B 块形态不符@{hex(b2_at)}: {cur_b2.hex()}")
+    out.append(
+        ({"id": "site53_b_block_body_then_header", "domain": "cot-rendering",
+          "note": "#53d: 整段重渲染的顺序也改成 body + \"\\n\" + 收尾行"},
+         b2_at, b2_patched)
+    )
+    return out
+
+
+def _resolve_site_palette(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """Sites #12/#13/#19/#20: `"terminal"` 调色板与 `● Tool(xxx)` 排版。
+
+    input=PE 字节 + 符号表; output=8 个站点; 预期=stock 与已补丁二进制都能定位。
+
+    等价依据(上游 `_resolve_palette_and_typography_sites` 的 #12/#13/#19/#20):
+      #12 palette[+0x020](Spinner shimmer & TUI Selector) -> nil(Primary Fg)
+      #13 palette[+0x040](User prompt) -> nil(Primary Fg)
+      #19 Styles[+0x0288](ToolName `Bash`/`Edit`/`Read`) 读 palette[+0x010](无色 Bold)
+      #20 Styles[+0x0510](ToolArgs `(xxx)` 与 CoT 头) 用原生 Faint(\\x1b[2m)
+    x64 同一份分配在 resolveStyles 的栈帧里: palette 基址 0x51088, 每项 16B iface;
+    每个样式都是 `if pal[k] != nil { style.set(key, pal[k]) }`, 所以
+      - nil = 让槽位保持零 => 守卫直接跳过该 set;
+      - #19/#20 = 换槽/换 key+实参, 与上游改读取点的效果一致。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    rva = lambda fo: pe_backend.file_off_to_rva(secs, fo)
+    if "resolveStyles" not in funcs:
+        raise PatchError("[palette] 缺少符号 resolveStyles")
+    rs, rs_end = funcs["resolveStyles"]
+    out: list[tuple[dict, int, bytes]] = []
+
+    def pair(sid: str, off: int, n: int, stock: str, patched: bytes, note: str) -> None:
+        at = rs + off
+        cur = bytes(data[at : at + n])
+        if cur not in (bytes.fromhex(stock), patched):
+            raise PatchError(f"[palette] {sid} 形态不符@{hex(at)}: {cur.hex()}")
+        out.append(({"id": sid, "domain": "palette-typography", "note": note}, at, patched))
+
+    # #12: 五项拷贝里 palette[+0x20] 的落点改成写零(自备 pxor, 不依赖 xmm15 当时的取值)
+    pair("palette_accent_nil_12", 0x4EB, 10, "440f107220440f117120",
+         bytes.fromhex("660fefc9") + bytes.fromhex("0f114920") + b"\x90\x90",
+         "#12: palette[+0x20](Spinner shimmer / TUI Selector) 拷贝时写零 => nil(Primary Fg)")
+
+    # #13: UserPrompt 的前景 set 直接跳过(守卫 `je +4` 变 `jmp` 越过整个 set; 不动 #21 的识别用 mov)
+    pair("user_prompt_fg_nil_13", 0x81B, 2, "7404",
+         b"\xeb\x1e",
+         "#13: UserPrompt 前景不设色(nil => Primary Fg), 背景仍由 #21 负责")
+
+    # #19: ToolName 读 palette[+0xD0] -> palette[+0x10]
+    pair("tool_name_color_19_typ", 0x92E, 8, "488b8c2458110500",
+         bytes.fromhex("488b8c2498100500"),
+         "#19: ToolName 颜色类型槽 +0xD0 -> +0x10(无色 Bold)")
+    pair("tool_name_color_19_dat", 0x93F, 8, "488bbc2460110500",
+         bytes.fromhex("488bbc24a0100500"),
+         "#19: ToolName 颜色数据槽 +0xD0 -> +0x10")
+
+    # #20: ToolArgs 用原生 Faint(借用 Bold 那套 bool 类型与 true 指针)
+    bold = data.find(bytes.fromhex("bb01000000488d0d"), rs, rs_end)
+    if bold < 0:
+        raise PatchError("[palette] 找不到 Bold 的 bool 类型装载块")
+    bool_at = bold + 5
+    bool_rva = rva(bool_at) + 7 + struct.unpack_from("<i", data, bool_at + 3)[0]
+    if data[bool_at : bool_at + 3] != b"\x48\x8d\x0d":
+        raise PatchError("[palette] bool 类型 lea 形态不符")
+    true_at = bold + 12
+    if data[true_at : true_at + 3] != b"\x48\x8d\x3d":
+        raise PatchError("[palette] true 指针 lea 形态不符")
+    true_rva = rva(true_at) + 7 + struct.unpack_from("<i", data, true_at + 3)[0]
+    true_fo = pe_backend.rva_to_file_off(secs, true_rva)
+    if true_fo is None or data[true_fo : true_fo + 1] != b"\x01":
+        raise PatchError("[palette] true 指针不是 1")
+
+    lea_bool = b"\x48\x8d\x0d" + struct.pack("<i", bool_rva - (rva(rs + 0xA4E) + 7))
+    lea_true = b"\x48\x8d\x3d" + struct.pack("<i", true_rva - (rva(rs + 0xA5F) + 7))
+    pair("tool_args_faint_20_typ", 0xA4E, 8, "488b8c24a8110500", lea_bool + b"\x90",
+         "#20: ToolArgs 的颜色类型 -> bool 类型(Faint)")
+    pair("tool_args_faint_20_deref", 0xA5B, 4, "488b4908", b"\x90" * 4,
+         "#20: 去掉 iface->itab 的 `[rcx+8]` 取具体类型(bool 类型直接用)")
+    pair("tool_args_faint_20_dat", 0xA5F, 8, "488bbc24b0110500", lea_true + b"\x90",
+         "#20: ToolArgs 的颜色数据 -> true")
+    pair("tool_args_faint_20_key", 0xA6F, 5, "bb00040000", b"\xbb\x40\x00\x00\x00",
+         "#20: ToolArgs 的 key 0x400(fg) -> 0x40(faint)")
+
+    return out
+
+
 def _resolve_site54(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
     """Sites #54a/#54c-d: 折叠态思考行 `∴ Thought for <dur>`(无 token 数)。
     input=PE 字节/符号; output=[(站点, 偏移, 字节)]。
@@ -1083,9 +1268,9 @@ def _resolve_site54(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     leaf[jne_has_tokens] = has_tokens - (jne_has_tokens + 1)
     struct.pack_into("<i", leaf, jmp_no_token_at + 1, no_token - (jmp_no_token_at + 5))
 
-    fmt_bytes = "\u2234 %s".encode("utf-8")            # "∴ %s"
+    fmt_bytes = "\u2234 %s ".encode("utf-8")           # "∴ %s "(尾随空格, 折叠片段的括号紧跟其后)
     fmt_va = data_va + len(leaf)
-    paren_bytes = b" ()"                              # a=" (" (len 2) + c=")" (a+2, len 1)
+    paren_bytes = b"()"                               # a="(" (len 1) + c=")" (a+1, len 1)
     paren_va = fmt_va + len(fmt_bytes)
 
     # #54i: collapsedThinkingSnippet 重建 —— 取首行(不是最后一段), 再包一层 " (...)"。
@@ -1160,16 +1345,16 @@ def _resolve_site54(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     p_cts_body += bytes.fromhex("4889ce")              # mov rsi,rcx
     lea_at = len(p_cts_body)
     p_cts_body += bytes.fromhex("488d1d") + b"\x00" * 4  # lea rbx,[rip+" ()"]
-    p_cts_body += bytes.fromhex("6a0259")              # push 2; pop rcx
-    p_cts_body += bytes.fromhex("4c8d4302")            # lea r8,[rbx+2]
+    p_cts_body += bytes.fromhex("6a0159")              # push 1; pop rcx
+    p_cts_body += bytes.fromhex("4c8d4301")            # lea r8,[rbx+1]
     p_cts_body += bytes.fromhex("6a014159")            # push 1; pop r9
     p_cts_body += bytes.fromhex("31c0")                # xor eax,eax (tmpBuf=nil)
     p_cts_body += b"\x90" * (43 - len(p_cts_body))
     if len(p_cts_body) != 43:
         raise PatchError(f"[site54] body 补丁长度 {len(p_cts_body)} != 43")
     p_cts_body[jz_at] = ((cts_fo + 0xB1) - (cts_fo + 0x69 + 2)) & 0xFF
-    # lea 位于 +0x70(7 字节): RIP 基准 = 下一条指令 +0x77(不是 +0x78), 否则指向 "(" 而丢掉空格
-    struct.pack_into("<i", p_cts_body, lea_at + 3, paren_va - (cts_va(0x70) + 7))
+    # lea 位于 +0x71(7 字节): RIP 基准 = 下一条指令 +0x78; 先前的 +0x70/+0x77 会指向 "(" 而丢掉空格
+    struct.pack_into("<i", p_cts_body, lea_at + 3, paren_va - (cts_va(0x71) + 7))
 
     # +0x54: LastIndex(s,"\n\n") 的调用点改调 strings.IndexByte(s,'\n') (同轴参数: AX/BX=串, CX=字节)
     p_cts_index = b"\xe8" + struct.pack("<i", va(idx_fo) - (cts_va(0x54) + 5))
@@ -1203,6 +1388,7 @@ def _resolve_site54(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     tails = (
         bytes.fromhex("bb05000000488d8c24182a0200bf0200000089fe"),
         bytes.fromhex("bb06000000488d8c24282a0200bf0100000089fe"),
+        bytes.fromhex("bb07000000488d8c24282a0200bf0100000089fe"),   # 已补丁(尾随空格)
     )
     b_hits = []
     pos = folded_fo
@@ -1225,10 +1411,10 @@ def _resolve_site54(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
 
     # A 站点: 9B -> jmp leaf + 4 NOP
     a_patch = b"\xe9" + struct.pack("<i", data_va - (va(a_fo) + 5)) + b"\x90" * 4
-    # B 站点: 27B 等长重写: 格式 "∴ %s"(1 参) + 实参只取 header
+    # B 站点: 27B 等长重写: 格式 "∴ %s "(1 参) + 实参只取 header
     b_patch = (
         bytes.fromhex("488d05") + struct.pack("<i", fmt_va - (va(b_fo) + 7))
-        + bytes.fromhex("bb06000000")                  # mov ebx,6
+        + bytes.fromhex("bb07000000")                  # mov ebx,7 (含尾随空格)
         + bytes.fromhex("488d8c24282a0200")            # lea rcx,[rsp+0x22a28]
         + bytes.fromhex("bf01000000")                  # mov edi,1
         + bytes.fromhex("89fe")                        # mov esi,edi
@@ -3453,6 +3639,10 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_site58(data, funcs))
         elif strategy == "site54_fold":
             resolved.extend(_resolve_site54(data, funcs))
+        elif strategy == "site53_cot_block":
+            resolved.extend(_resolve_site53(data, funcs))
+        elif strategy == "site_palette":
+            resolved.extend(_resolve_site_palette(data, funcs))
         elif strategy == "keepalive_telemetry":
             resolved.extend(_resolve_keepalive(data, funcs))
         elif strategy == "keepalive_routing":

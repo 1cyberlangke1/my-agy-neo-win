@@ -134,6 +134,9 @@
  "maxTokensForStep_no_64k_clamp": [
   "c8bec0ea434c33b3"
  ],
+ "palette_accent_nil_12": [
+  "1a3d805bc51affbf"
+ ],
  "pending_ellipsis_fit1": [
   "bc660104c9c07860"
  ],
@@ -259,6 +262,45 @@
  "site51_drip_partial_stub": [
   "79bd98c3b7d64904"
  ],
+ "site53_b_block_body_then_header": [
+  "1e5e1e270b157235"
+ ],
+ "site53_b_empty_arg": [
+  "0aa8ab31fc0fe9f9"
+ ],
+ "site53_b_empty_arg_str": [
+  "e4a6a0577479b2b4"
+ ],
+ "site53_b_plain_format": [
+  "01c58e99d19f91fb"
+ ],
+ "site53_b_prefix_format": [
+  "7ded17b5d284c2bd"
+ ],
+ "site53_b_prefix_len": [
+  "d4410a703e69600c"
+ ],
+ "site53_b_tok_format": [
+  "551f01658fc7da63"
+ ],
+ "site53_block_body_then_header": [
+  "1e5e1e270b157235"
+ ],
+ "site53_drop_thinking_prefix": [
+  "7f1a01c170301375"
+ ],
+ "site53_formats_blob": [
+  "e4a6a0577479b2b4"
+ ],
+ "site53_plain_format": [
+  "e4b78e651081eae1"
+ ],
+ "site53_running_empty_header": [
+  "668ceb43687e363e"
+ ],
+ "site53_tok_format": [
+  "a96c8ec94a677bfa"
+ ],
  "site54_cave_data": [
   "b99e19a86565c039"
  ],
@@ -345,6 +387,18 @@
  ],
  "thought_never_joins_toolgroup_any_verbosity_52b": [
   "63dfdfa0a42f2225"
+ ],
+ "tool_args_faint_20_dat": [
+  "2c2d6a8417a3dfc9"
+ ],
+ "tool_args_faint_20_deref": [
+  "d5d9e12c9ed3c920"
+ ],
+ "tool_args_faint_20_key": [
+  "ea3c1a6ee6a43475"
+ ],
+ "tool_args_faint_20_typ": [
+  "3916d86ebebe1038"
  ],
  "tool_mark_markBackground_@+0x29": [
   "29388b780885e423"
@@ -444,5 +498,16 @@
  ],
  "tool_marks_cave": [
   "486b28a912399665"
+ ],
+ "tool_name_color_19_dat": [
+  "2c2d6a8417a3dfc9"
+ ],
+ "tool_name_color_19_typ": [
+  "3916d86ebebe1038"
+ ],
+ "user_prompt_fg_nil_13": [
+  "e4a6a0577479b2b4",
+  "3916d86ebebe1038",
+  "668ceb43687e363e"
  ]
 }

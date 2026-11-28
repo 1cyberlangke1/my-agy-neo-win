@@ -619,6 +619,18 @@
       "note": "#56a-b: 待办行按回合起点挑一个星象动词(24 词), 生成/思考/跑工具不再千篇一律 Thinking; 动词表落 halloween.paint 尾部, 取词 leaf 落 .agi49h, 拦截 activityCandidate 的标签路径"
     },
     {
+      "id": "site_palette",
+      "strategy": "site_palette",
+      "domain": "palette-typography",
+      "note": "#12/#13/#19/#20: terminal 调色板 accent 与 user prompt 变 nil(Primary Fg); ToolName 读 +0x10(无色 Bold); ToolArgs 改成原生 Faint"
+    },
+    {
+      "id": "site53_cot_block",
+      "strategy": "site53_cot_block",
+      "domain": "cot-rendering",
+      "note": "#53a-d: 展开态思考块 —— 运行中(未收尾)不造标题, 块顺序改成 body + \"\\n\" + 收尾行 `∴ Thought for <dur>[, <n> tokens]`(格式串落 .agi49h 0x3C0)"
+    },
+    {
       "id": "site26_sticky",
       "strategy": "site26_sticky",
       "domain": "tui-styles",
