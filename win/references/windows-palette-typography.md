@@ -15,7 +15,7 @@ je  +4                     ; nil 时只跳过 `[rcx+8]` 取值
 mov rcx,[rcx+8]            ; 具体类型
 mov rdi,[rsp+pal_slot+8]   ; 颜色数据（ansi 索引）
 lea rax,[rsp+recv_slot]    ; Style 接收者
-mov ebx,key                ; 0x400=前景 0x800=背景 1=bold 0x40=faint
+mov ebx,key                ; 0x400=前景 0x800=背景 1=bold 0x20=faint(0x40=underline, 曾写错致下划线)
 call lipgloss.(*Style).set
 ```
 
@@ -34,7 +34,7 @@ call lipgloss.(*Style).set
 | #12 accent → nil | `rs+0x4EB` | `440f107220 440f117120` → `660fefc9 0f114920 9090` | palette[+0x20] 拷贝时写零（Spinner shimmer / TUI Selector 回落主前景） |
 | #13 UserPrompt fg → nil | `rs+0x81B` | `7404` → `eb1e` | 守卫变无条件跳过整个前景 set；**不动**识别用 `mov`，否则 #21 的定位链断 |
 | #19 ToolName → pal+0x10 | `rs+0x92E` / `rs+0x93F` | `…58110500` → `…98100500`；`…60110500` → `…a0100500` | `● Bash`/`Edit`/`Read` 用无色 Bold |
-| #20 ToolArgs → Faint | `rs+0xA4E/0xA5B/0xA5F/0xA6F` | lea bool 类型 + NOP 掉 `[rcx+8]` + lea true + `bb40000000` | `(xxx)` 与 CoT 头用原生 Faint（`\x1b[2m`），bool 类型/true 指针借 Bold 那套 |
+| #20 ToolArgs → Faint | `rs+0xA4E/0xA5B/0xA5F/0xA6F` | lea bool 类型 + NOP 掉 `[rcx+8]` + lea true + `bb20000000` | `(xxx)` 与 CoT 头用原生 Faint（`\x1b[2m`），bool 类型/true 指针借 Bold 那套；key 曾写 0x40=underline 致满屏下划线，对照 stock live(ESC[4m=0) 抓出 |
 | #21 UserPrompt 背景 | `rs+0x876` 区 19B | `bb00080000 488d0d<type> 488d3d<活字节>` | Bold → 背景色，索引来自 `.data` 页尾活字节（#34 写入 237/254） |
 | #22 提示 chevron | `renderUserPrompt+0x321` 11B | 前缀 U+206B → `ESC[2m> ESC[22m`（串在 `google_i` 洞尾） | 暗淡 `> ` |
 | #24 全宽背景条 | `renderUserPrompt+0xc7` 附近（cave） | `props=0x2800` + `width=termWidth` | 用户提示整行背景 |

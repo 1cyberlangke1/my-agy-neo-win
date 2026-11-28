@@ -1183,8 +1183,8 @@ def _resolve_site_palette(data: bytes, funcs: dict[str, tuple[int, int]]) -> lis
          "#20: 去掉 iface->itab 的 `[rcx+8]` 取具体类型(bool 类型直接用)")
     pair("tool_args_faint_20_dat", 0xA5F, 8, "488bbc24b0110500", lea_true + b"\x90",
          "#20: ToolArgs 的颜色数据 -> true")
-    pair("tool_args_faint_20_key", 0xA6F, 5, "bb00040000", b"\xbb\x40\x00\x00\x00",
-         "#20: ToolArgs 的 key 0x400(fg) -> 0x40(faint)")
+    pair("tool_args_faint_20_key", 0xA6F, 5, "bb00040000", b"\xbb\x20\x00\x00\x00",
+         "#20: ToolArgs 的 key 0x400(fg) -> 0x20(faint; 与上游 fold_lipgloss_copy_x5_x4(0x20) 一致)")
 
     return out
 
