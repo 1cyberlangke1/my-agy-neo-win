@@ -2520,20 +2520,24 @@ def _ensure_leaf_section(data: bytes) -> tuple[int, int, list[tuple[dict, int, b
     for i in range(nsec):
         h = tab + 40 * i
         vs, va, rs, rp = struct.unpack_from("<IIII", data, h + 8)
-        max_end = max(max_end, va + max(vs, rs))
+        # 段在内存里占 ceil(max(vs,rs)/0x1000) 页; .reloc 的 rs(0x21d000) 比 vs(0x21cef4) 大,
+        # 起头按 va+vs 算的话新段会落进 .reloc 已映射的最后一页(实测踩过: 重定位表被覆盖,
+        # TUI 静默退出)。所以按 vs 取内存末尾, 再按 0x1000 向上对齐。
+        max_end = max(max_end, va + vs)
     img = struct.unpack_from("<I", data, opt + 56)[0]
     new_va = _align(max(img, max_end), 0x1000)
     raw = _align(len(data), 0x200)
-    size = 0x200
+    size = 0x400              # 0x000 #49h 叶子(代码/rgba/epoch); 0x200 起留给 #56 的取词叶子
     hdr = bytearray(40)
     hdr[0:8] = _LEAF_SECTION
     struct.pack_into("<IIII", hdr, 8, size, new_va, size, raw)
     struct.pack_into("<I", hdr, 36, 0x60000020)
+    new_img = max(img, _align(new_va + size, 0x1000))      # SizeOfImage 只许变大
     patches = [
         ({"id": "leaf_section_count", "domain": "loader",
           "note": "段数 +1(.agi49h 补丁段)"}, e + 6, struct.pack("<H", nsec + 1)),
         ({"id": "leaf_section_image", "domain": "loader",
-          "note": "SizeOfImage 覆盖新段"}, opt + 56, struct.pack("<I", _align(new_va + size, 0x1000))),
+          "note": "SizeOfImage 覆盖新段"}, opt + 56, struct.pack("<I", new_img)),
         ({"id": "leaf_section_hdr", "domain": "loader",
           "note": ".agi49h 段头(CNT_CODE|MEM_EXECUTE|MEM_READ)"},
          tab + 40 * nsec, bytes(hdr)),
@@ -2657,6 +2661,128 @@ def _resolve_site49h(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tup
         ({"id": "site49h_redirect", "domain": "palette-typography",
           "note": "runningLightAt 的 DimFg 基色块 -> 跳叶子(不再读 palette[+0x130])"},
          block_fo, redirect),
+    ]
+
+
+# Sites #56a-#56b: 待办行用"星象动词"命名本回合(`✦ Stargazing…  4s`), 而不是千篇一律的 Thinking /
+# Running command —— 上面的对话已经说明了在做什么(流式思考、工具行)。动词按回合起点定(取 #50b 记录的
+# 那份微秒), 所以旁边的时间在跳而词不动。告诉用户具体信息的状�态(重试倒计时、压缩、加载、等待)保留原文;
+# activityCandidate 只看 kind: 生成/思考/跑工具(2..4)走动词, 其余照旧 AgentState.Label。
+PENDING_VERBS = (
+    "Stargazing", "Starhopping", "Constellating", "Twinkling", "Glimmering", "Scintillating",
+    "Shimmering", "Gleaming", "Radiating", "Kindling", "Dawning", "Starweaving",
+    "Eclipsing", "Transiting", "Culminating", "Precessing", "Gravitating", "Accreting",
+    "Spiraling", "Drifting", "Wayfinding", "Charting", "Triangulating", "Luminescing",
+)
+_VERB_RECORD = 16        # 每条记录: [len][chars][0 填充] 定长 16, 便于 (µs % 24) * 16 直接寻址
+_S56_MAGIC = b"S56\x01"
+
+
+def _verb_records() -> bytes:
+    """把 24 个动词打成定长记录。input=无; output=24*16B; 预期=每个词 1-15 个 ASCII 字节。"""
+    out = b""
+    for v in PENDING_VERBS:
+        raw = v.encode()
+        if not 0 < len(raw) < _VERB_RECORD or not raw.isascii():
+            raise PatchError(f"[#56] 动词必须 1-15 个 ASCII 字节: {v!r}")
+        out += (bytes([len(raw)]) + raw).ljust(_VERB_RECORD, b"\x00")
+    return out
+
+
+def _resolve_site56(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """#56a-#56b: 动词表落 halloween.paint 尾部, 取词 leaf 落 .agi49h, 拦截 activityCandidate 的标签路径。
+
+    input=PE 字节 + 符号表; output=[(动词表), (leaf), (重定向)];
+    预期=stock 与已补丁二进制都能定位, 结构不符时报错。
+
+    等价依据(上游):
+      上游把 activityCandidate 的 `cmp x0,#4` 换成 `b cave`, cave 里 `sub x1,x0,#2; cmp x1,#2;
+      b.hi label_entry` 只放行 kind 2..4, 再用回合起点的微秒 %24 取词。x64 的等价拦截点是标签路径
+      的 `mov rbx,[rdx+0x5cad8]`(AssemblyState 指针)后紧跟 `call AgentState.Label`: 换成跳 leaf,
+      leaf 自己判 kind, 不是 2..4 就重放那条 mov、再 `call AgentState.Label` 后 `leave; ret`
+      (不能尾跳: 被调函数的 leave;ret 会把本帧里的垃圾当返回地址)。
+      时间: x64 的 time.Time.wall 低 30 位是纳秒(macOS 是微秒), 所以先 %1000 得微秒再 %24。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    IB = _IMAGE_BASE
+    rva = lambda fo: pe_backend.file_off_to_rva(secs, fo)
+    va = lambda fo: IB + rva(fo)
+    for sym in ("activityCandidate", "agentStateLabel", "halloweenPaint"):
+        if sym not in funcs:
+            raise PatchError(f"[#56] 缺少符号 {sym}")
+    ac_lo, ac_hi = funcs["activityCandidate"]
+    label_fo = funcs["agentStateLabel"][0]
+    paint_lo, paint_hi = funcs["halloweenPaint"]
+
+    verbs = _verb_records()
+    verbs_fo = paint_lo + 0x800                       # #49a 的帧串只占 paint 头部 356B
+    if verbs_fo + len(verbs) > paint_hi:
+        raise PatchError(f"[#56] halloween.paint 尾部放不下动词表: {verbs_fo + len(verbs):#x} > {paint_hi:#x}")
+
+    leaf_raw, leaf_va, _hdr = _ensure_leaf_section(data)   # 段头站点归 #49h, 这里只要地址
+    blob_rva = leaf_va + 0x200                        # 0x000..0x200 是 #49h 的payload, 别碰
+    entry_rva = blob_rva + len(_S56_MAGIC)
+    if 0x200 + 0x80 > 0x400:
+        raise PatchError("[#56] leaf 空间不足")
+
+    anchor = bytes.fromhex("488b9ad8ca0500e8")        # mov rbx,[rdx+0x5cad8]; call ...
+    hits = [k for k in range(ac_lo, ac_hi) if bytes(data[k : k + len(anchor)]) == anchor]
+    if len(hits) == 1:
+        redir_fo = hits[0]
+        call_rel = struct.unpack_from("<i", data, redir_fo + 8)[0]
+        if redir_fo + 12 + call_rel != label_fo:
+            raise PatchError(f"[#56] 标签路径的 call 不是 AgentState.Label: {hex(redir_fo)}")
+        patched = x64codec.jmp_rel32(va(redir_fo), IB + entry_rva) + b"\x90\x90"
+    else:
+        cands = [
+            k for k in range(ac_lo, ac_hi)
+            if data[k] == 0xE9
+            and rva(k) + 5 + struct.unpack_from("<i", data, k + 1)[0] == entry_rva
+        ]
+        if len(cands) != 1:
+            raise PatchError(f"[#56] 标签路径锚点 {len(hits)} 处, 已补丁跳转 {len(cands)} 处(期望1)")
+        redir_fo = cands[0]
+        patched = bytes(data[redir_fo : redir_fo + 7])
+
+    blk = _X64Block(entry_rva)
+    blk.raw(b"\x8b\x44\x24\x50")                      # mov eax,[rsp+0x50]     (kind)
+    blk.raw(b"\x83\xe8\x02")                          # sub eax,2
+    blk.raw(b"\x83\xf8\x02")                          # cmp eax,2
+    blk.jcc("a", "fallback")                          # ja fallback            (不在 2..4)
+    blk.raw(b"\x8b\x82\x28\xcb\x05\x00")              # mov eax,[rdx+0x5cb28]  (time.Time.wall)
+    blk.raw(b"\x25\xff\xff\xff\x3f")                  # and eax,0x3FFFFFFF     (纳秒)
+    blk.raw(b"\x31\xd2")                              # xor edx,edx
+    blk.raw(b"\xb9\xe8\x03\x00\x00")                  # mov ecx,1000
+    blk.raw(b"\xf7\xf1")                              # div ecx                (eax = 微秒)
+    blk.raw(b"\xb9\x18\x00\x00\x00")                  # mov ecx,24
+    blk.raw(b"\x31\xd2")                              # xor edx,edx
+    blk.raw(b"\xf7\xf1")                              # div ecx                (edx = 微秒 %24)
+    blk.lea(0, rva(verbs_fo))                         # lea rax,[rip+动词表]
+    blk.raw(b"\xc1\xe2\x04")                          # shl edx,4
+    blk.raw(b"\x48\x01\xd0")                          # add rax,rdx
+    blk.raw(b"\x0f\xb6\x18")                          # movzx ebx,byte [rax]   (长度)
+    blk.raw(b"\x48\xff\xc0")                          # inc rax                (字符)
+    blk.raw(b"\xc9\xc3")                              # leave; ret
+    blk.label("fallback")
+    blk.raw(b"\x48\x8b\x9a\xd8\xca\x05\x00")          # mov rbx,[rdx+0x5cad8]  (重放被吃掉的指令)
+    # 必须 call 而不是 jmp: stock 的 `call AgentState.Label` 之后还有 leave; ret,
+    # 尾跳会把本函数的帧留在栈上, 被调函数自己的 leave;ret 就把帧里的垃圾当返回地址(实测静默退出)。
+    blk.call(rva(label_fo))                           # call AgentState.Label
+    blk.raw(b"\xc9\xc3")                              # leave; ret
+    code = blk.build()
+    if len(code) > 0x400 - 0x200 - len(_S56_MAGIC):
+        raise PatchError(f"[#56] leaf 有 {len(code)}B, 只有 {0x400 - 0x200 - len(_S56_MAGIC)}B")
+
+    return [
+        ({"id": "site56_verbs_table", "domain": "pending-line",
+          "note": "24 个星象动词的定长记录(每词 16B)落已停用的 halloween.paint 尾部"},
+         verbs_fo, verbs),
+        ({"id": "site56_verb_leaf", "domain": "pending-line",
+          "note": "leaf: kind 2..4 取 (回合起点微秒 %24) 号动词, 其余重放 stock 标签路径"},
+         leaf_raw + 0x200, _S56_MAGIC + code),
+        ({"id": "site56_verb_redirect", "domain": "pending-line",
+          "note": "activityCandidate 标签路径 -> 跳 leaf(生成/思考/跑工具改用动词)"},
+         redir_fo, patched),
     ]
 
 
@@ -3021,6 +3147,8 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
         elif strategy == "site49_breathe":
             resolved.extend(_resolve_site49(data, funcs))
             resolved.extend(_resolve_site49h(data, funcs))
+        elif strategy == "site56_verbs":
+            resolved.extend(_resolve_site56(data, funcs))
         elif strategy == "site51_stub":
             resolved.extend(_resolve_site51(data, funcs, cfg))
         elif strategy == "write_abs":
@@ -3110,6 +3238,26 @@ def cmd_accept_shapes(path: pathlib.Path) -> int:
     return 0
 
 
+def _pad_to_sections(data: bytearray) -> None:
+    """把文件补齐到每个段的 raw_ptr+raw_size。
+
+    input=已写入补丁的字节; output=原地补零; 
+    预期=PE 加载器要求文件覆盖 SizeOfRawData: 追加段(#56 等)时最后一段声明的 rs 可能比实际写到的
+    位置更长, 文件短了会直接报"不是有效的 Win32 应用程序"(踩过)。
+    """
+    e = struct.unpack_from("<I", data, 0x3C)[0]
+    nsec = struct.unpack_from("<H", data, e + 6)[0]
+    opt = e + 24
+    tab = opt + struct.unpack_from("<H", data, e + 20)[0]
+    need = 0
+    for i in range(nsec):
+        h = tab + 40 * i
+        rs, rp = struct.unpack_from("<II", data, h + 16)
+        need = max(need, rp + rs)
+    if len(data) < need:
+        data += b"\x00" * (need - len(data))
+
+
 def cmd_apply(path: pathlib.Path) -> int:
     data = bytearray(read_binary(path))
     bak = path.with_name(path.name + BACKUP_SUFFIX)
@@ -3125,6 +3273,7 @@ def cmd_apply(path: pathlib.Path) -> int:
             data += b"\x00" * (off - len(data))   # 追加段: 负载在文件末尾, 先把文件补齐
         data[off : off + len(patch)] = patch
         print(f"  已补丁: {cfg['id']} @ {hex(off)} <- {patch.hex()}")
+    _pad_to_sections(data)
     path.write_bytes(bytes(data))
     print(f"写入完成: {path}")
     return 0
