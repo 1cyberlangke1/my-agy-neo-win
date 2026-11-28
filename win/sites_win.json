@@ -617,6 +617,18 @@
       "strategy": "site56_verbs",
       "domain": "pending-line",
       "note": "#56a-b: 待办行按回合起点挑一个星象动词(24 词), 生成/思考/跑工具不再千篇一律 Thinking; 动词表落 halloween.paint 尾部, 取词 leaf 落 .agi49h, 拦截 activityCandidate 的标签路径"
+    },
+    {
+      "id": "site26_sticky",
+      "strategy": "site26_sticky",
+      "domain": "tui-styles",
+      "note": "#26/#27: 钉住的用户提示条 —— 首行前缀从 stock 的 `> ` 换成与 #22 共用的暗淡 `ESC[2m> ESC[22m`, 且跳过 ─── 规则串构造(strings.Repeat), 规则 ptr/len 直接置空"
+    },
+    {
+      "id": "site50_elapsed_aside",
+      "strategy": "site50_elapsed_aside",
+      "domain": "pending-line",
+      "note": "#50d-#50i: 待办行末尾的灰色旁注 (8s ⋅ thinking) / (1m 5s ⋅ deep in thought), 窄了先丢动词再丢整段; compactingLabel 改写成 elapsedSuffix(m, termWidth, textLen, kind), pendingLineView 的 phase-timer 死段改成调它, fitPendingLabel 把旁注排到 … 之后"
     }
   ]
 }

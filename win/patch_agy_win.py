@@ -2786,6 +2786,243 @@ def _resolve_site56(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     ]
 
 
+# 注意: 待办行会被 renderPendingLight 逐字符重上色, 且它丢弃零宽字符(ESC), 内嵌灰度会被吃掉并
+# 露出裸的 `[38;2;...m` 文本。所以旁注只放纯文本, 由行自身样式上色(内容与上游一致, 只是不再内嵌灰度)。
+_S50_P1 = b" ("
+_S50_P2 = b")"
+_S50_RUN = " ⋅ running".encode()
+_S50_THINK = " ⋅ thinking".encode()
+_S50_DEEP = " ⋅ deep in thought".encode()
+
+
+def _s50_store(reg: int, off: int) -> bytes:
+    """mov qword [rbp+off], reg (off 为负 disp8)。input=寄存器号/偏移; output=机器码。"""
+    if not -128 <= off < 0:
+        raise PatchError(f"[#50] rbp 偏移 {off} 不是 disp8")
+    rex = 0x48 | (0x04 if reg >= 8 else 0)
+    return bytes([rex, 0x89, 0x45 | ((reg & 7) << 3), off & 0xFF])
+
+
+def _s50_load(reg: int, off: int) -> bytes:
+    """mov reg, qword [rbp+off]。input=寄存器号/偏移; output=机器码。"""
+    if not -128 <= off < 0:
+        raise PatchError(f"[#50] rbp 偏移 {off} 不是 disp8")
+    rex = 0x48 | (0x04 if reg >= 8 else 0)
+    return bytes([rex, 0x8B, 0x45 | ((reg & 7) << 3), off & 0xFF])
+
+
+def _resolve_site50(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """#50d-#50i: 待办行末尾的灰色旁注 ` (8s ⋅ thinking)`, 窄了逐级降档。
+
+    input=PE 字节 + 符号表; output=[(旁注串), (elapsedSuffix leaf), (调用点), (fit 三处)];
+    预期=stock 与已补丁二进制都能定位, 结构不符时报错。
+
+    等价依据(上游 `_elapsed_detours` / `_resolve_elapsed_sites`):
+      上游把已死掉的 compactingLabel 整个改写成 elapsedSuffix(m, pad), 由 pendingLineView 在算
+      padding 的地方调用, 档位表按 `pad - 旁注宽 >= 1` 逐级回退。x64 的 padding 时机在 fit 之后,
+      所以等价做法:
+        1. compactingLabel 改写成 elapsedSuffix(m, termWidth, textLen, kind) -> 灰色旁注串;
+           旁注宽 = 21 + 时长长 + 动词长 + 6, 超过 termWidth - textLen 就先丢动词、再丢整段。
+           回合起点取 m+0x5cb28(#50b 让每个 busy 状态都盖这个时间戳), 时长走 time.Since +
+           render.fmtDuration(与 stock 同一格式化), 所以 (1m 5s) 的写法由 agy 自己决定。
+        2. pendingLineView 里被 #50j 关掉的 phase-timer 段(178B)改成调它并跳回原汇合点。
+        3. fitPendingLabel 把 stock 的 text + " " + elapsed + "..." 换成 text + "…" + elapsed。
+        4. compaction(kind 7) 不再跳过 elapsed, 共享同一份时间(标签已被 #50c 剥掉自带的 (12s))。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    rva = lambda fo: pe_backend.file_off_to_rva(secs, fo)
+    for sym in ("pendingLineView", "fitPendingLabel", "compactingLabel", "timeSince",
+                "fmtDuration", "concatstring2"):
+        if sym not in funcs:
+            raise PatchError(f"[#50] 缺少符号 {sym}")
+    pv = funcs["pendingLineView"][0]
+    fit = funcs["fitPendingLabel"][0]
+    cl = funcs["compactingLabel"][0]
+    since_fo = funcs["timeSince"][0]
+    dur_fo = funcs["fmtDuration"][0]
+    cat_fo = funcs["concatstring2"][0]
+    morestack = funcs["morestackNoctxt"][0] if "morestackNoctxt" in funcs else 0x95C60
+
+    ell = "…".encode()
+    ro_lo = pe_backend.rva_to_file_off(secs, 0x46BA000) or 0
+    ell_fo = data.find(ell, ro_lo, ro_lo + 0x80000)
+    if ell_fo < 0:
+        raise PatchError("[#50] .rdata 里找不到 …")
+    ell_rva = rva(ell_fo)
+
+    leaf_raw, leaf_va, _hdr = _ensure_leaf_section(data)
+    p1_rva = leaf_va + 0x300
+    p2_rva = p1_rva + len(_S50_P1)
+    run_rva = p2_rva + len(_S50_P2)
+    think_rva = run_rva + len(_S50_RUN)
+    deep_rva = think_rva + len(_S50_THINK)
+    strings = _S50_P1 + _S50_P2 + _S50_RUN + _S50_THINK + _S50_DEEP
+    if p1_rva + len(strings) > leaf_va + 0x400:
+        raise PatchError("[#50] .agi49h 0x300 起放不下旁注串")
+
+    cl_rva = rva(cl)
+    blk = _X64Block(cl_rva)
+    blk.label("entry")
+    blk.raw(bytes.fromhex("4c8d6424f0"))              # lea r12,[rsp-0x10]
+    blk.raw(bytes.fromhex("4d3b6610"))                # cmp r12,[r14+0x10]
+    blk.jcc("be", "grow")
+    blk.raw(b"\x55")                                  # push rbp
+    blk.raw(b"\x48\x89\xe5")                          # mov rbp,rsp
+    blk.raw(b"\x48\x81\xec\x88\x00\x00\x00")          # sub rsp,0x88
+    blk.raw(_s50_store(0, -0x08))                     # m
+    blk.raw(_s50_store(3, -0x10))                     # termWidth
+    blk.raw(_s50_store(1, -0x18))                     # textLen
+    blk.raw(_s50_store(2, -0x20))                     # kind
+    blk.raw(b"\x48\x85\xc0")                          # test rax,rax
+    blk.jcc("e", "empty")
+    blk.raw(bytes.fromhex("4c8b8828cb0500"))          # mov r9,[rax+0x5cb28]
+    blk.raw(bytes.fromhex("4c8b9030cb0500"))          # mov r10,[rax+0x5cb30]
+    blk.raw(bytes.fromhex("4c8b9838cb0500"))          # mov r11,[rax+0x5cb38]
+    blk.raw(b"\x4d\x85\xc9")                          # test r9,r9
+    blk.jcc("e", "empty")
+    blk.raw(b"\x4c\x89\xc8")                          # mov rax,r9
+    blk.raw(b"\x4c\x89\xd3")                          # mov rbx,r10
+    blk.raw(b"\x4c\x89\xd9")                          # mov rcx,r11
+    blk.call(rva(since_fo))                           # time.Since(start)
+    blk.raw(b"\x48\xb9\x00\xca\x9a\x3b\x00\x00\x00\x00")   # mov rcx,1000000000
+    blk.raw(b"\x31\xd2")                              # xor edx,edx
+    blk.raw(b"\x48\xf7\xf1")                          # div rcx -> 秒
+    blk.raw(_s50_store(0, -0x48))                     # secs
+    blk.call(rva(dur_fo))                             # fmtDuration(secs)
+    blk.raw(_s50_store(0, -0x28))                     # 时长 ptr
+    blk.raw(_s50_store(3, -0x30))                     # 时长 len
+    blk.raw(_s50_load(0, -0x20))                      # kind
+    blk.raw(b"\x45\x31\xc0")                          # xor r8d,r8d
+    blk.raw(b"\x45\x31\xc9")                          # xor r9d,r9d
+    blk.raw(b"\x48\x83\xf8\x03")                      # cmp rax,3
+    blk.jcc("e", "think")
+    blk.raw(b"\x48\x83\xf8\x04")                      # cmp rax,4
+    blk.jcc("e", "run")
+    blk.jmp("haveverb")
+    blk.label("think")
+    blk.raw(_s50_load(0, -0x48))                      # secs
+    blk.raw(b"\x48\x83\xf8\x3c")                      # cmp rax,60
+    blk.jcc("b", "think_short")
+    blk.lea(8, deep_rva)
+    blk.raw(b"\x41\xb9" + struct.pack("<I", len(_S50_DEEP)))
+    blk.jmp("haveverb")
+    blk.label("think_short")
+    blk.lea(8, think_rva)
+    blk.raw(b"\x41\xb9" + struct.pack("<I", len(_S50_THINK)))
+    blk.jmp("haveverb")
+    blk.label("run")
+    blk.lea(8, run_rva)
+    blk.raw(b"\x41\xb9" + struct.pack("<I", len(_S50_RUN)))
+    blk.label("haveverb")
+    blk.raw(_s50_store(8, -0x50))
+    blk.raw(_s50_store(9, -0x58))
+    blk.raw(_s50_load(1, -0x30))                      # 时长长度
+    blk.raw(_s50_load(0, -0x58))                      # 动词长度
+    blk.raw(b"\x48\x01\xc8")                          # add rax,rcx
+    blk.raw(b"\x48\x83\xc0" + bytes([len(_S50_P1) + len(_S50_P2)]))  # add rax, len(P1)+len(P2)
+    blk.raw(_s50_load(2, -0x10))                      # termWidth
+    blk.raw(_s50_load(1, -0x18))                      # textLen
+    blk.raw(b"\x48\x29\xca")                          # sub rdx,rcx (可用列)
+    blk.raw(b"\x48\x39\xd0")                          # cmp rax,rdx
+    blk.jcc("be", "fits")
+    blk.raw(b"\x48\xc7\x45\xb0\x00\x00\x00\x00")      # mov qword [rbp-0x50],0
+    blk.raw(b"\x48\xc7\x45\xa8\x00\x00\x00\x00")      # mov qword [rbp-0x58],0
+    blk.raw(_s50_load(0, -0x30))
+    blk.raw(b"\x48\x83\xc0" + bytes([len(_S50_P1) + len(_S50_P2)]))  # + P1+P2
+    blk.raw(b"\x48\x39\xd0")
+    blk.jcc("a", "empty")
+    blk.label("fits")
+    blk.raw(b"\x31\xc0")                              # xor eax,eax
+    blk.lea(3, p1_rva)
+    blk.raw(b"\xb9" + struct.pack("<I", len(_S50_P1)))
+    blk.raw(_s50_load(7, -0x28))
+    blk.raw(_s50_load(6, -0x30))
+    blk.call(rva(cat_fo))                             # concatstring2(P1, dur)
+    blk.raw(b"\x48\x89\xd9")                          # mov rcx,rbx
+    blk.raw(b"\x48\x89\xc3")                          # mov rbx,rax
+    blk.raw(b"\x31\xc0")
+    blk.raw(_s50_load(7, -0x50))
+    blk.raw(_s50_load(6, -0x58))
+    blk.call(rva(cat_fo))                             # + 动词
+    blk.raw(b"\x48\x89\xd9")
+    blk.raw(b"\x48\x89\xc3")
+    blk.raw(b"\x31\xc0")
+    blk.lea(7, p2_rva)
+    blk.raw(b"\xbe" + struct.pack("<I", len(_S50_P2)))
+    blk.call(rva(cat_fo))                             # + ")"
+    blk.raw(b"\xc9\xc3")                              # leave; ret
+    blk.label("empty")
+    blk.raw(b"\x31\xc0")
+    blk.raw(b"\x31\xdb")
+    blk.raw(b"\xc9\xc3")
+    blk.label("grow")
+    blk.call(rva(morestack))
+    blk.jmp("entry")
+    leaf = blk.build()
+    cl_len = funcs["compactingLabel"][1] - funcs["compactingLabel"][0]
+    if len(leaf) > cl_len:
+        raise PatchError(f"[#50] elapsedSuffix 有 {len(leaf)}B, compactingLabel 只有 {cl_len}B")
+
+    # 旁注的落点: 两条 elapsed 路径(phase timer / 空)在 `mov [rsp+0xb8],rbx` 汇合, rbx/rax 就是
+    # 要写进 elapsed 槽的串。在那里劫持, 两条路径都换成我们的旁注, 与上游 #50j 的"抑制 phase timer"
+    # 同效, 且不必给 pendingLineView 多加任何调用点。
+    pv_off, pv_len = 0x3AA, 0x10
+    hook_rva = rva(pv + pv_off)
+    stub_off = 0x350
+    sb = _X64Block(leaf_va + stub_off)
+    sb.raw(b"\x57\x52\x41\x50\x51")                    # push rdi; push rdx; push r8; push rcx (保持 16B 对齐)
+    sb.raw(bytes.fromhex("488b8424c8010000"))          # mov rax,[rsp+0x1c8] (m; 4×push 后原 0x1a8 + 0x20)
+    sb.raw(bytes.fromhex("488b9c24d0010000"))          # mov rbx,[rsp+0x1d0] (termWidth = 0x1b0 + 0x20)
+    sb.raw(bytes.fromhex("488b8c24f0000000"))          # mov rcx,[rsp+0xf0]  (textLen  = 0xd0  + 0x20)
+    sb.raw(b"\x48\x89\xfa")                            # mov rdx,rdi         (kind)
+    sb.call(cl_rva)
+    sb.raw(bytes.fromhex("4889842478010000"))          # mov [rsp+0x178],rax (elapsed ptr = 0x158 + 0x20)
+    sb.raw(bytes.fromhex("48899c24d8000000"))          # mov [rsp+0xd8],rbx  (elapsed len = 0xb8  + 0x20)
+    sb.raw(b"\x59\x41\x58\x5a\x5f")                    # pop rcx; pop r8; pop rdx; pop rdi
+    sb.jmp(rva(pv + pv_off + pv_len))                  # 回跳两条 store 之后(nop)
+    stub = sb.build()
+    if leaf_va + stub_off + len(stub) > leaf_va + 0x400:
+        raise PatchError("[#50] .agi49h 0x350 起放不下调用点桩")
+    redirect = b"\xe9" + struct.pack("<i", (leaf_va + stub_off) - (hook_rva + 5)) + b"\x90" * (pv_len - 5)
+
+    def lea_rip(reg: int, at_rva: int, target_rva: int) -> bytes:
+        """lea reg,[rip+disp32]。input=寄存器/指令 RVA/目标 RVA; output=机器码。"""
+        rex = 0x48 | (0x04 if reg >= 8 else 0)
+        return bytes([rex, 0x8D, ((reg & 7) << 3) | 0x05]) + struct.pack("<i", target_rva - (at_rva + 7))
+
+    fit_rva = rva(fit)
+    sep = lea_rip(8, fit_rva + 0xA6, ell_rva) + b"\x41\xb9" + struct.pack("<I", len(ell))
+    dots = lea_rip(7, fit_rva + 0xBC, ell_rva) + b"\xbe" + struct.pack("<I", 0)
+    compaction = bytes(data[fit + 0x53 : fit + 0x5D])
+    compaction_patched = compaction[:4] + b"\x90" * 6
+    if compaction != compaction_patched and (compaction[4] != 0x0F or compaction[5] != 0x84):
+        raise PatchError(f"[#50] fitPendingLabel 的 compaction 判断不在原位: {compaction.hex()}")
+
+    return [
+        ({"id": "site50_aside_strings", "domain": "pending-line",
+          "note": "旁注的灰色括号与三种动词串落 .agi49h 0x300 起(供 elapsedSuffix 用)"},
+         leaf_raw + 0x300, strings),
+        ({"id": "site50_elapsed_leaf", "domain": "pending-line",
+          "note": "compactingLabel 改写成 elapsedSuffix(m, termWidth, textLen, kind): 灰 (8s ⋅ thinking), 窄了先丢动词再丢整段"},
+         cl, leaf.ljust(cl_len, b"\xcc")),
+        ({"id": "site50_pv_aside_call", "domain": "pending-line",
+          "note": "pendingLineView: elapsed 槽的汇合点(两条路径都经过)改成调 elapsedSuffix, 旁注进 fit 的 elapsed 槽"}, 
+         pv + pv_off, redirect),
+        ({"id": "site50_pv_aside_stub", "domain": "pending-line",
+          "note": "#50 调用点桩(push/pop 保 rdi/rdx/r8, 写 elapsed ptr/len 后回跳 .agi49h 0x350)"},
+         leaf_raw + stub_off, stub),
+        ({"id": "site50_fit_ellipsis_sep", "domain": "pending-line",
+          "note": "fitPendingLabel: 文本与旁注之间的分隔从空格改成 … (长 3), 行文变 text… (8s)"},
+         fit + 0xA6, sep),
+        ({"id": "site50_fit_drop_trailing_dots", "domain": "pending-line",
+          "note": "fitPendingLabel: 旁注路径不再在末尾补 ... (已由分隔符的 … 承担)"},
+         fit + 0xBC, dots),
+        ({"id": "site50_fit_compaction_aside", "domain": "pending-line",
+          "note": "fitPendingLabel: compaction(kind 7) 也吃旁注, 标签已被 #50c 剥掉自带的 (12s)"},
+         fit + 0x53, compaction_patched),
+    ]
+
+
 def _resolve_site51(data: bytes, funcs: dict[str, tuple[int, int]],
                     cfg: dict) -> list[tuple[dict, int, bytes]]:
     """#51a-c: 没有下一步时, 若答案仍是空的, 就走"部分交付"那条路(把想了一半的步骤交出去)。
@@ -2891,6 +3128,90 @@ def _resolve_site51(data: bytes, funcs: dict[str, tuple[int, int]],
 
 _S22_CHEVRON = b"\x1b[2m> \x1b[22m"   # 11B: 上游 Site #22 的暗淡 "> " 前缀
 _S22_MARKER = b"\xe2\x81\xab"        # stock 首行前缀(不可见标记 U+206B, 3B)
+
+
+def _resolve_site26(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """#26/#27: 钉住的用户提示条 —— 首行也用同一枚暗淡 `> `, 且不再造 `───` 规则串。
+
+    input=PE 字节 + 符号表; output=[(共享 chevron 串), (前缀长度), (前缀指针), (规则块)];
+    预期=stock 与已补丁二进制都能定位(幂等), 结构不符时报错。
+
+    等价依据(上游 #26: `mov x2,#0xb; ...; adr x1,chevron` 把 a0 从 stock 的 `> ` 换成共享
+    chevron; #27: 清掉规则串与它的渲染结果并跳过构造):
+      x64 的 render.StickyPrompt 同样先 `concatstring2(nil, prefix, text)`:
+        SP+0x48 `mov ecx,2`  = 前缀长度(stock 是两字节 `> `)
+        SP+0x55 `lea rbx,[rip+"> "]` = 前缀指针
+      把长度换成 0xb、指针换成 #22 落在 google_i 空洞里的同一枚 chevron, 语义与上游同.
+      规则串在 SP+0x82..0x9a(24B): `lea rax,─; mov ebx,3; mov rcx,width; call strings.Repeat`,
+      换成把 (ptr,len) 直接置空, 跳过 Repeat(#30 已把返回 slice 截成 1 行, 规则行本就不显示)。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    if "StickyPrompt" not in funcs:
+        raise PatchError("#26 缺少符号 StickyPrompt")
+    f0, f1 = funcs["StickyPrompt"]
+    if f1 - f0 < 0x100:
+        raise PatchError(f"#26 render.StickyPrompt 只有 {f1 - f0}B, 结构不符")
+
+    google = next((s for s in secs if s.name == "google_i"), None)
+    if google is None:
+        raise PatchError("#26 缺少 google_i 段")
+    cave_fo = google.raw_ptr + google.raw_size - 16
+    if bytes(data[cave_fo : cave_fo + 11]) not in (_S22_CHEVRON, b"\xcc" * 11):
+        raise PatchError(f"#26 共享 chevron 位置被占用@{hex(cave_fo)}")
+    cave_rva = pe_backend.file_off_to_rva(secs, cave_fo)
+
+    # ---- 前缀: 长度 + 指针 ----
+    len_at, lea_at = f0 + 0x48, f0 + 0x55
+    len_cur = bytes(data[len_at : len_at + 5])
+    lea_cur = bytes(data[lea_at : lea_at + 7])
+    if lea_cur[:3] != b"\x48\x8d\x1d":
+        raise PatchError(f"#26 前缀 lea 形态不符@{hex(lea_at)}: {lea_cur.hex()}")
+    disp = struct.unpack_from("<i", lea_cur, 3)[0]
+    tgt_rva = pe_backend.file_off_to_rva(secs, lea_at) + 7 + disp
+    prefix_patched = tgt_rva == cave_rva
+    if prefix_patched:
+        if len_cur != b"\xb9\x0b\x00\x00\x00":
+            raise PatchError(f"#26 已指向 chevron 但长度不是 0xb@{hex(len_at)}: {len_cur.hex()}")
+    else:
+        tgt_fo = pe_backend.rva_to_file_off(secs, tgt_rva)
+        if len_cur != b"\xb9\x02\x00\x00\x00" or tgt_fo is None or bytes(data[tgt_fo : tgt_fo + 2]) != b"> ":
+            raise PatchError(
+                f"#26 前缀不符: len={len_cur.hex()} ptr={bytes(data[tgt_fo:tgt_fo+2]).hex() if tgt_fo else None}"
+            )
+    lea_rva = pe_backend.file_off_to_rva(secs, lea_at)
+    new_lea = b"\x48\x8d\x1d" + struct.pack("<i", cave_rva - (lea_rva + 7))
+
+    # ---- 规则串: 跳过 strings.Repeat, 直接置空 ----
+    rule_at = f0 + 0x82
+    rule_stock = bytes(data[rule_at : rule_at + 24])
+    rule_empty = (
+        b"\x31\xc0"                                          # xor eax,eax   (ptr = nil)
+        + b"\x31\xdb"                                        # xor ebx,ebx   (len = 0)
+        + bytes.fromhex("48898424c0020000")                  # mov [rsp+0x2c0],rax
+        + bytes.fromhex("48899c24a0020000")                  # mov [rsp+0x2a0],rbx
+        + b"\x90" * 4
+    )
+    if len(rule_empty) != 24:
+        raise PatchError("#26 规则块长度不是 24B")
+    if rule_stock != rule_empty and (
+        rule_stock[:3] != b"\x48\x8d\x05" or rule_stock[0x0C:0x0F] != b"\x48\x8b\x8c"
+    ):
+        raise PatchError(f"#26 规则块形态不符@{hex(rule_at)}: {rule_stock.hex()}")
+
+    return [
+        ({"id": "site26_sticky_chevron_str", "domain": "tui-styles",
+          "note": "#26 与 #22 共用的暗淡 `> ` 前缀串(11B, google_i 空洞尾部)"},
+         cave_fo, _S22_CHEVRON),
+        ({"id": "site26_sticky_prefix_len", "domain": "tui-styles",
+          "note": "#26 render.StickyPrompt 前缀长度 2 -> 0xb(暗淡 chevron)"},
+         len_at, b"\xb9\x0b\x00\x00\x00"),
+        ({"id": "site26_sticky_prefix_ptr", "domain": "tui-styles",
+          "note": "#26 render.StickyPrompt 前缀指针 stock `> ` -> 共享 chevron"},
+         lea_at, new_lea),
+        ({"id": "site27_sticky_skip_rule", "domain": "tui-styles",
+          "note": "#27 render.StickyPrompt 跳过 ─── 规则串构造(strings.Repeat), 规则 ptr/len 直接置空"},
+         rule_at, rule_empty),
+    ]
 
 
 def _resolve_site22(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
@@ -3149,6 +3470,10 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_site49h(data, funcs))
         elif strategy == "site56_verbs":
             resolved.extend(_resolve_site56(data, funcs))
+        elif strategy == "site50_elapsed_aside":
+            resolved.extend(_resolve_site50(data, funcs))
+        elif strategy == "site26_sticky":
+            resolved.extend(_resolve_site26(data, funcs))
         elif strategy == "site51_stub":
             resolved.extend(_resolve_site51(data, funcs, cfg))
         elif strategy == "write_abs":

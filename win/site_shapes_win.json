@@ -173,6 +173,18 @@
  "site21_user_prompt_adaptive_bg": [
   "50b60a8fca082310"
  ],
+ "site26_sticky_chevron_str": [
+  "80e411bec4184a56"
+ ],
+ "site26_sticky_prefix_len": [
+  "a7a0538ae0f3d529"
+ ],
+ "site26_sticky_prefix_ptr": [
+  "15c3b6ba10a5f0b7"
+ ],
+ "site27_sticky_skip_rule": [
+  "12aa266b3264c45c"
+ ],
  "site34_polarity_cave": [
   "da3acba09f7c822d"
  ],
@@ -214,6 +226,29 @@
  ],
  "site49k_pending_blank_row": [
   "1d6ddb329ca9f449"
+ ],
+ "site50_aside_strings": [
+  "e4a6a0577479b2b4"
+ ],
+ "site50_elapsed_leaf": [
+  "ff3ab6b5cfa9263c"
+ ],
+ "site50_fit_compaction_aside": [
+  "1dc2f1800a06dee5"
+ ],
+ "site50_fit_drop_trailing_dots": [
+  "3f65202635411b4e"
+ ],
+ "site50_fit_ellipsis_sep": [
+  "64561a1d83cc84d4"
+ ],
+ "site50_pv_aside_call": [
+  "e6fc7a4372f08fda",
+  "698878cff1f21e6f",
+  "7562bb94797c943c"
+ ],
+ "site50_pv_aside_stub": [
+  "e4a6a0577479b2b4"
  ],
  "site51_drip_partial_1": [
   "83f5b42e546d13fd"
