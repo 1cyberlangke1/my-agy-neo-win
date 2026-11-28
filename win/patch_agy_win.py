@@ -1760,7 +1760,8 @@ def _resolve_keepalive(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[t
     blk.raw(b"\x48\xc1\xe8\x1f")                   # shr rax,31 (取低 33 位)
     blk.raw(b"\x49\xb9" + struct.pack("<Q", _GO_WALL_TO_INTERNAL))  # mov r9,wallToInternal
     blk.raw(b"\x4c\x01\xc8")                       # add rax,r9
-    blk.raw(b"\x4c\x01\xc0")                       # add rax,r8
+    # 注意: 单调分支不能加 ext! ext 是单调时钟读数(进程启动 ns), Go sec()=wallToInternal+sec1885;
+    # 曾多加 ext 致 ts=未来 194 年 -> statusline TTL 倒计时 102353381.6m(实测精确对上 uptime≈6.14s)
     blk.jmp("w_ts")
     blk.label("w_nomono")
     blk.raw(b"\x4c\x89\xc0")                       # mov rax,r8(无单调标记 -> 直接用 ext)

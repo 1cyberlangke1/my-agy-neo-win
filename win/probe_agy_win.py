@@ -779,8 +779,10 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
     else:
         v = ka_vals[-1]
         ts, touches, left, st = v & 0x3FFFFFFFF, (v >> 34) & 0xFF, (v >> 42) & 0xFF, (v >> 50) & 0x3
-        if not (st == 1 and left == 12 and touches == 0 and ts > 1_700_000_000):
-            failures.append(f"unexpected cache_keepalive=(state={st}, left={left}, touches={touches}, ts={ts})")
+        # refreshedAt 应落在当前时间附近(±1h); 曾因写者多加单调 ext 致 ts=未来 194 年(7.9e9)仍过 1.7e9 下限
+        now_epoch = int(time.time())
+        if not (st == 1 and left == 12 and touches == 0 and now_epoch - 3600 < ts <= now_epoch + 3600):
+            failures.append(f"unexpected cache_keepalive=(state={st}, left={left}, touches={touches}, ts={ts}, now={now_epoch})")
     if not any(j.get("context_window", {}).get("context_window_size", 0) >= 1_000_000 for j in sl_lines):
         failures.append("StatusLineData context_window_size < 1M")
     if "Auto-compact at 512" not in context_dump or "AGY_CLI_AUTO_COMPACT_OVERRIDE=512K" not in context_dump:
