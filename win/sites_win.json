@@ -625,6 +625,12 @@
       "note": "#16 输入框 `>` chevron 原生 Faint(props/attrs |= 0x20, 上游在 resolveStyles 构造时折入的 x64 等价)"
     },
     {
+      "id": "site17_code_color",
+      "strategy": "site17_code_color",
+      "domain": "tui-styles",
+      "note": "#17 行内 code 的 Code.Color 从 Accent(palette+0x20) 换成 Warm Amber(palette+0xD0), x64 经参数副本桩等价"
+    },
+    {
       "id": "site14_selection_reverse",
       "strategy": "site14_selection_reverse",
       "domain": "tui-styles",

@@ -3602,6 +3602,92 @@ def _resolve_site14(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     ]
 
 
+def _resolve_site17(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """#17: 行内 `code` 的 Code.Color 从 Accent(palette+0x20) 换成 Warm Amber(palette+0xD0)。
+
+    input=PE 字节 + 符号表; output=[(stub 站点, .agi49h+0x390, 37B), (redirect 站点, glamourStyle+0x40, 10B)];
+    预期=stock 与已补丁二进制都能定位(幂等)。
+
+    等价依据(上游: glamourStyle 内 Code.Color 的 load 从 palette[+0x20] 改 palette[+0xD0]):
+      x64 里 palette 经 finishStyles 以参数块传入 glamourStyle(args=palette 首址, rbp+0x10)。
+      Code.Color 序列(Seq2, config+0x11f8) 从 [rsp+0x68]/[rsp+0x70](=args+0x20/+0x28, 即
+      palette+0x20 的接口 {itab,data}) 取色, 经 ColorToStyle(接口按 rax=itab,rbx=data 传)。
+      在 +0x40(cmp rbx,8; jg —— rax 此处已被 rep stosq 消费成死值)插一个 call 桩, 桩里重放
+      cmp/jg 并把 args+0xD0(=palette+0xD0, Warm Amber 接口, 实测 data->{3,4,5}) 拷到
+      args+0x20 —— 之后所有 scheme 分支汇入 Seq2 时读到的就是 Warm Amber。只改参数副本
+      (调用者栈帧), 不动全局 palette, 影响范围与上游"改 glamourStyle 内 load"一致。
+      参数块实测(运行时 dump): args+0x20={itab,data{12,13,14}}=Accent, args+0xD0={itab,
+      data{3,4,5}}=Warm Amber, 与上游文档 palette[+0x20]=Color("12")/palette[+0xD0]=Color("3") 一致。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    extra = pe_backend.locate_symbols_pe(data, {"render.glamourStyle"})
+    if "render.glamourStyle" not in extra:
+        raise PatchError("#17 缺少符号 render.glamourStyle")
+    f0, f1 = extra["render.glamourStyle"]
+
+    leaf_raw, leaf_va, _hdr = _ensure_leaf_section(data)
+    stub_rva = leaf_va + 0x390
+    if leaf_raw + 0x390 + 37 > leaf_raw + 0x400:
+        raise PatchError("[#17] .agi49h 0x390 起放不下桩")
+    cur_stub = bytes(data[leaf_raw + 0x390 : leaf_raw + 0x390 + 37])
+
+    anchor = bytes.fromhex("4883fb080f8f")            # cmp rbx,8; jg rel32 (函数内唯一)
+    hits = [k for k in range(f0, min(f1, f0 + 0x100)) if bytes(data[k : k + 6]) == anchor]
+    hook_fo = f0 + 0x40
+    jg_rva = None
+    if not hits:
+        # 已补丁形态: call rel32 -> .agi49h+0x390 + 5×90, 必须恰好落在 +0x40;
+        # jg 目标从桩自身的 jg rel32 反推(hook 处已是 nop)。
+        patched_probe = bytes(data[hook_fo : hook_fo + 10])
+        red_rva0 = pe_backend.file_off_to_rva(secs, hook_fo)
+        ok = False
+        if len(patched_probe) == 10 and patched_probe[0] == 0xE8 and patched_probe[5:] == b"\x90" * 5:
+            rel = struct.unpack_from("<i", patched_probe, 1)[0]
+            ok = red_rva0 + 5 + rel == stub_rva
+        if not ok:
+            raise PatchError("#17 已补丁形态的 redirect 不在预期位置(glamourStyle+0x40)")
+        if len(cur_stub) == 37 and cur_stub[4:6] == b"\x0f\x8f":
+            jg_rva = stub_rva + 10 + struct.unpack_from("<i", cur_stub, 6)[0]
+        else:
+            raise PatchError("#17 已补丁形态的桩内容异常: .agi49h+0x390")
+    else:
+        if len(hits) != 1 or hits[0] != hook_fo:
+            raise PatchError(f"#17 cmp rbx,8; jg 锚点异常: {[hex(h) for h in hits]}")
+        jg_target = struct.unpack_from("<i", data, hook_fo + 6)[0]
+        jg_rva = pe_backend.file_off_to_rva(secs, hook_fo) + 10 + jg_target
+
+    # 桩: 重放 cmp rbx,8; jg <tokyo 分支>; 把 palette+0xD0 接口(itab,data)拷到 palette+0x20; ret
+    #   rsp' = call 后 = (rbp-0x38)-8 => args(rbp+0x10) = rsp'+0x50
+    blk = _X64Block(stub_rva)
+    blk.raw(bytes.fromhex("4883fb08"))                            # cmp rbx,8 (重放)
+    blk.raw(b"\x0f\x8f" + struct.pack("<i", jg_rva - (stub_rva + 10)))  # jg <tokyo 分支>
+    blk.raw(bytes.fromhex("488b842420010000"))                    # mov rax,[rsp+0x120] (palette+0xD0 itab)
+    blk.raw(bytes.fromhex("4889442470"))                          # mov [rsp+0x70],rax  (palette+0x20 itab)
+    blk.raw(bytes.fromhex("488b842428010000"))                    # mov rax,[rsp+0x128] (palette+0xD8 data)
+    blk.raw(bytes.fromhex("4889442478"))                          # mov [rsp+0x78],rax  (palette+0x20 data)
+    blk.raw(b"\xc3")                                              # ret
+    stub = blk.build()
+    if len(stub) > 37:
+        raise PatchError(f"[#17] 桩超长: {len(stub)}B")
+
+    red_rva = pe_backend.file_off_to_rva(secs, hook_fo)
+    patched = b"\xe8" + struct.pack("<i", stub_rva - (red_rva + 5)) + b"\x90" * 5
+    cur = bytes(data[hook_fo : hook_fo + 10])
+    if cur != bytes.fromhex("4883fb080f8fa6020000") and cur != patched:
+        raise PatchError(f"#17 hook 字节不符@{hex(hook_fo)}: {cur.hex()}")
+    if cur_stub not in (stub, b"\xcc" * 37, b"\x00" * 37, b""):
+        raise PatchError(f"#17 stub 位置被占用@.agi49h+0x390: {cur_stub.hex()}")
+
+    return [
+        ({"id": "code_color_stub_17", "domain": "tui-styles",
+          "note": "#17 Code.Color 桩: 重放 cmp/jg + 参数副本 palette+0x20 <- palette+0xD0 (37B, .agi49h+0x390)"},
+         leaf_raw + 0x390, stub),
+        ({"id": "code_color_redirect_17", "domain": "tui-styles",
+          "note": "#17 glamourStyle+0x40 (cmp rbx,8; jg, rax 死点) -> call stub + 5nop"},
+         hook_fo, patched),
+    ]
+
+
 _S24_MAGIC = b"S24\x01"
 _S24_CODE = 37
 
@@ -3795,6 +3881,8 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_site22(data, funcs))
         elif strategy == "site16_chevron_faint":
             resolved.extend(_resolve_site16(data, funcs))
+        elif strategy == "site17_code_color":
+            resolved.extend(_resolve_site17(data, funcs))
         elif strategy == "site14_selection_reverse":
             resolved.extend(_resolve_site14(data, funcs))
         elif strategy == "site24_fullwidth":
