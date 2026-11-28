@@ -83,7 +83,10 @@ git --version                          # git version 2.55.0.windows.3
 
 agy 从 `~/.gemini/antigravity-cli/settings.json` 读 `statusLine.command` / `title.command`，
 在 Windows 上用 `cmd /c <command>` 执行（二进制文档串确认）。因此 `command` 必须显式
-调用 zsh.exe 并传入脚本路径（`~` 会被 agy 展开）：
+调用 zsh.exe 并传入脚本路径（command 必须写**绝对路径**，不要写 `~`：agy 走
+`cmd /c <command>`，`~` 原样传给 zsh 后会被 MSYS2 展开成 `/home/<user>` 而不是
+Windows 主目录，报 `no such file or directory`；PowerShell 里测试时 `~` 会被
+PowerShell 自己展开，掩盖这个问题）：
 
 ```json
 {
