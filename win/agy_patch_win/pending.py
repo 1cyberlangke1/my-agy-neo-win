@@ -81,7 +81,8 @@ def _resolve_site49k(data: bytes, funcs: dict[str, tuple[int, int]],
     if len(decos) != 1:
         raise PatchError(f"[{cfg['id']}] pendingLineView 里 pendingDecoration 调用 {len(decos)} 处(期望1)")
     deco_call = decos[0]
-    region_fo = deco_call + 5
+    # v1.5.20: call pendingDecoration 后跟 4B `0f1f4000` nop, 故 +9(v18 为 +5)。
+    region_fo = deco_call + 9
     pos_cmp = _S49K_LEA_OFF + 7 + len(_S49K_MOV_LINE)
     pos_je = pos_cmp + 9
     pos_jmp = pos_je + 2
@@ -124,7 +125,7 @@ def _resolve_site49k(data: bytes, funcs: dict[str, tuple[int, int]],
             raise PatchError(f"[{cfg['id']}] join 的分隔符不再是单个 LF@{hex(sep_fo)}")
 
         out_fo = None
-        for fo, ins in _disasm_at(data, cat_call + 5, min(pv1, cat_call + 5 + 0x20)):
+        for fo, ins in _disasm_at(data, cat_call + 5, min(pv1, cat_call + 5 + 0x40)):  # v1.5.20: je 汇合点移到 +0x26, 窗口需 >0x20
             if ins.mnemonic.startswith("j"):
                 out_fo = fo
                 break
@@ -135,7 +136,8 @@ def _resolve_site49k(data: bytes, funcs: dict[str, tuple[int, int]],
         # 外加 join 自己的三条参数装载(mov rcx,rbx / lea rdi,sep / mov esi,1) —— 它们被本补丁重写。
         region_len = body_fo - region_fo
         old = [i.mnemonic for _, i in _disasm_at(data, region_fo, body_fo)]
-        if old != ["test", "jne", "movzx", "test", "mov", "mov", "jmp", "mov", "lea", "mov"]:
+        # v1.5.20: 函数体重构, movzx/test 之间与 jmp 前后多出若干 mov(共 13 条)。
+        if old != ["test", "jne", "movzx", "test", "movzx", "mov", "mov", "mov", "jmp", "mov", "mov", "lea", "mov"]:
             raise PatchError(f"[{cfg['id']}] 待覆盖区段形状不符: {old}")
 
     sep = bytes.fromhex(p["sep_search"])
@@ -554,7 +556,7 @@ def _resolve_site56(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     if 0x200 + 0x80 > 0x400:
         raise PatchError("[#56] leaf 空间不足")
 
-    anchor = bytes.fromhex("488b9ad8ca0500e8")        # mov rbx,[rdx+0x5cad8]; call ...
+    anchor = bytes.fromhex("488b9a90c80500e8")        # mov rbx,[rdx+0x5c890]; call ... (v1.5.20 字段漂移)
     hits = [k for k in range(ac_lo, ac_hi) if bytes(data[k : k + len(anchor)]) == anchor]
     if len(hits) == 1:
         redir_fo = hits[0]
@@ -593,7 +595,7 @@ def _resolve_site56(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     blk.raw(b"\x48\xff\xc0")                          # inc rax                (字符)
     blk.raw(b"\xc9\xc3")                              # leave; ret
     blk.label("fallback")
-    blk.raw(b"\x48\x8b\x9a\xd8\xca\x05\x00")          # mov rbx,[rdx+0x5cad8]  (重放被吃掉的指令)
+    blk.raw(b"\x48\x8b\x9a\x90\xc8\x05\x00")          # mov rbx,[rdx+0x5c890]  (重放被吃掉的指令, v1.5.20 字段漂移)
     # 必须 call 而不是 jmp: stock 的 `call AgentState.Label` 之后还有 leave; ret,
     # 尾跳会把本函数的帧留在栈上, 被调函数自己的 leave;ret 就把帧里的垃圾当返回地址(实测静默退出)。
     blk.call(rva(label_fo))                           # call AgentState.Label

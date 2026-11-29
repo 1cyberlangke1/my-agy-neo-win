@@ -23,14 +23,18 @@ from .base import (
     _REX_W,
     _S14_STORE,
     _S14_STUB,
+    _S14_STUB_DELTA,
     _S14_STUB_FO,
     _S14_STUB_RVA,
     _S16_LEA,
     _S16_STUB,
+    _S16_STUB_DELTA,
     _S16_STUB_FO,
+    _section_slot_fo,
     _S22_CHEVRON,
     _S22_MARKER,
     _S24_CODE,
+    _S24_DELTA,
     _S24_MAGIC,
     _X64Block,
     _ensure_leaf_section,
@@ -733,7 +737,9 @@ def _resolve_site16(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
         raise PatchError("#16 缺少符号 model.PromptModel.promptChevron")
     f0, f1 = extra["model.PromptModel.promptChevron"]
 
-    stub_rva = pe_backend.file_off_to_rva(secs, _S16_STUB_FO)
+    # 段内偏移 -> 动态 FO(v1.5.19+ malloc_h 段整体位移, 写死绝对 FO 会落到别的指令上)。
+    stub_fo = _section_slot_fo(data, "malloc_h", _S16_STUB_DELTA)
+    stub_rva = pe_backend.file_off_to_rva(secs, stub_fo)
     if stub_rva is None:
         raise PatchError("#16 stub 位置不在任何段内")
 
@@ -765,14 +771,14 @@ def _resolve_site16(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
         rel = stub_rva - (call_rva + 5)
         patched[k] = b"\xe8" + struct.pack("<i", rel) + b"\x90" * 3
 
-    cur_stub = bytes(data[_S16_STUB_FO : _S16_STUB_FO + len(_S16_STUB)])
+    cur_stub = bytes(data[stub_fo : stub_fo + len(_S16_STUB)])
     if cur_stub not in (_S16_STUB, b"\xcc" * len(_S16_STUB)):
-        raise PatchError(f"#16 stub 位置被占用@{hex(_S16_STUB_FO)}: {cur_stub.hex()}")
+        raise PatchError(f"#16 stub 位置被占用@{hex(stub_fo)}: {cur_stub.hex()}")
 
     return [
         ({"id": "prompt_chevron_faint_stub_16", "domain": "tui-styles",
           "note": "#16 PromptChevron Faint 桩: props/attrs |= 0x20 + 取串头(21B, malloc_h 空洞)"},
-         _S16_STUB_FO, _S16_STUB),
+         stub_fo, _S16_STUB),
     ] + [
         ({"id": f"prompt_chevron_faint_call16_{i + 1}", "domain": "tui-styles",
           "note": "#16 promptChevron 渲染分支: lea 串头 -> call stub(接收者加 Faint)"},
@@ -804,12 +810,14 @@ def _resolve_site14(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
         raise PatchError("#14 缺少符号 model.(*selectionState).highlight")
     f0, _f1 = extra["model.(*selectionState).highlight"]
 
-    stub_rva = pe_backend.file_off_to_rva(secs, _S14_STUB_FO)
-    if stub_rva != _S14_STUB_RVA:
-        raise PatchError(f"#14 stub rva 计算不符: {stub_rva} != {_S14_STUB_RVA}")
-    cur_stub = bytes(data[_S14_STUB_FO : _S14_STUB_FO + len(_S14_STUB)])
+    # 段内偏移 -> 动态 FO/RVA(v1.5.19+ google_i 段整体位移)。
+    stub_fo = _section_slot_fo(data, "google_i", _S14_STUB_DELTA)
+    stub_rva = pe_backend.file_off_to_rva(secs, stub_fo)
+    if stub_rva is None:
+        raise PatchError("#14 stub rva 不可解析")
+    cur_stub = bytes(data[stub_fo : stub_fo + len(_S14_STUB)])
     if cur_stub not in (_S14_STUB, b"\xcc" * len(_S14_STUB)):
-        raise PatchError(f"#14 stub 位置被占用@{hex(_S14_STUB_FO)}: {cur_stub.hex()}")
+        raise PatchError(f"#14 stub 位置被占用@{hex(stub_fo)}: {cur_stub.hex()}")
 
     red_fo = f0 + 0x1D
     cur = bytes(data[red_fo : red_fo + 8])
@@ -820,7 +828,7 @@ def _resolve_site14(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     return [
         ({"id": "selection_reverse_stub_14", "domain": "tui-styles",
           "note": "#14 选中行 Reverse 桩: 重放 rbx spill + 参数 Style props/attrs 清 fg|bg 置 reverse (51B, .text 尾洞)"},
-         _S14_STUB_FO, _S14_STUB),
+         stub_fo, _S14_STUB),
         ({"id": "selection_reverse_redirect_14", "domain": "tui-styles",
           "note": "#14 highlight 入口 spill 指令 -> call stub(参数 Style 在两路拷贝前被改)"},
          red_fo, patched),
@@ -954,7 +962,7 @@ def _resolve_site24(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
         if not hits:
             raise PatchError("#24 锚点与 cave 标记同时缺失, 无法定位")
         site_fo = hits[0]                                # 第一处 = rule 风格(其余 4 处是同形 lea)
-        cave_fo = 0xD5EF980
+        cave_fo = _section_slot_fo(data, "google_i", _S24_DELTA)  # 段内偏移版本无关(v1.5.19+ 段整体位移)
 
     cur = bytes(data[cave_fo : cave_fo + _S24_CODE])
     if cur not in (b"\xcc" * _S24_CODE, cur) or not (cur == b"\xcc" * _S24_CODE or cur[:4] == bytes.fromhex("48c70424")):

@@ -168,7 +168,10 @@ def locate_target_functions_pe(data: bytes | bytearray) -> dict[str, tuple[int, 
     cache = _load_cache()
     cached = cache.get("pclntab", {}).get(hdr_key)
     if isinstance(cached, dict) and set(cached) == all_keys:
-        return {k: tuple(v) for k, v in cached.items() if v is not None}
+        result = {k: tuple(v) for k, v in cached.items() if v is not None}
+        if "pendingLineView" not in result and "pendingLineLayout" in result:
+            result["pendingLineView"] = result["pendingLineLayout"]
+        return result
 
     sections = parse_pe_sections(data)
     pcln = find_pclntab(data, sections)
@@ -206,6 +209,11 @@ def locate_target_functions_pe(data: bytes | bytearray) -> dict[str, tuple[int, 
     missing = set(patch_agy.TARGET_SYMBOLS) - set(found)
     if missing:
         raise RuntimeError(f"Windows 版缺失目标符号: {sorted(missing)}")
+    # v1.5.19+ 上游把 pendingLineView 重构成 pendingLineLayout(6 寄存器返回 + scroll indicator)。
+    # Windows 站点/resolver 仍以 pendingLineView 为 key; 旧版缺失时别名到新符号,
+    # 让同一套站点在 v1.5.18(pendingLineView) 与 v1.5.19+(pendingLineLayout) 上都能定位。
+    if "pendingLineView" not in found and "pendingLineLayout" in found:
+        found["pendingLineView"] = found["pendingLineLayout"]
     cache.setdefault("pclntab", {})[hdr_key] = {
         k: (list(found[k]) if k in found else None) for k in all_keys
     }

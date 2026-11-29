@@ -29,6 +29,7 @@ from .tui_styles import _resolve_mark_redirect, _resolve_site21, _resolve_site58
 from .thoughts import _resolve_site53, _resolve_site54
 from .pending import _resolve_site49k, _resolve_site49, _resolve_site49h, _resolve_site56, _resolve_site50, _resolve_site51
 from .keepalive import _resolve_keepalive, _resolve_keepalive_routing
+from .color_scheme import resolve_color_scheme
 def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, int, bytes]]:
     """定位并验证所有站点。input=PE 字节; output=[(站点配置, 文件偏移, 补丁字节)]; 预期=失败快速报错。"""
     funcs = pe_backend.locate_target_functions_pe(data)
@@ -167,6 +168,10 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_site26(data, funcs))
         elif strategy == "site51_stub":
             resolved.extend(_resolve_site51(data, funcs, cfg))
+        elif strategy == "color_scheme":
+            # #46/#47 联动: 一个 resolver 产出两个站点(#47 leaf + #46 redirect), 只触发一次。
+            if sid == "color_scheme_event_matcher_47_leaf":
+                resolved.extend(resolve_color_scheme(data, funcs))
         elif strategy == "write_abs":
             # 绝对文件偏移写入(用于 .text cave leaf/跳转注入, 无稳定锚点):
             # offset=绝对fo, original=应用前字节(默认全零填充=full CC), patched=目标字节。

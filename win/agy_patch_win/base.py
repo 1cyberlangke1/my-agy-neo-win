@@ -18,6 +18,10 @@ for _p in (str(_WIN), str(_REPO)):
 
 __all__ = [
     "_HERE",
+    "_section_slot_fo",
+    "_S16_STUB_DELTA",
+    "_S14_STUB_DELTA",
+    "_S24_DELTA",
     "REPO",
     "SITES_PATH",
     "SHAPES_PATH",
@@ -454,7 +458,7 @@ def find_dead_data_slot(data: bytes) -> tuple[int | None, int]:
 # 复现这两条 mov, 再由 sil(1=dark/2=light) 算 237/254 写入 bg_byte(死表 cap MSB), 跳回 +0x160。
 # 只用 rdx/rcx: 该点 rcx 到 +0x170 才重写、rdx 到 +0x174 call 前未读(已反汇编确认) => 不踩活寄存器、不碰 rsp/栈映射。
 _SITE34_ORIG8 = bytes.fromhex("4088703f48897848")               # mov [rax+0x3f],sil; mov [rax+0x48],rdi
-_SITE34_ANCHOR = bytes.fromhex("833d896f6b09007507")             # +0x160 cmp [rip+..],0; jne (稳定锚)
+_SITE34_ANCHOR = bytes.fromhex("833d49607809007507")             # +0x160 cmp [rip+..],0; jne (v1.5.20 disp 漂移: 896f6b09->49607809)
 _SITE34_BACK = 8                                                 # back anchor 在重定向点后 8 字节
 
 
@@ -533,7 +537,7 @@ def _find_indexed_color_type(
 
 _S53_BLOCK_STOCK = bytes.fromhex(
     "488b8c2480140100"      # mov rcx,[rsp+0x11480]   前缀长度
-    "488d3d83525a01"        # lea rdi,[rip+sep]       分隔串
+    "488d3dbbed5c01"        # lea rdi,[rip+sep]       分隔串(v1.5.20 sep_disp 漂移)
     "be01000000"            # mov esi,1
     "4989c0"                # mov r8,rax              正文指针
     "4989d9"                # mov r9,rbx              正文长度
@@ -1030,7 +1034,18 @@ _S22_MARKER = b"\xe2\x81\xab"        # stock 首行前缀(不可见标记 U+206B
 
 
 
-_S16_STUB_FO = 0xD5EFD8F        # malloc_h 空洞自由段首(49B 全 CC), 桩占 21B, 尾部留给 #14/#17
+def _section_slot_fo(data: bytes, name: str, delta: int) -> int:
+    """段内偏移 -> 文件偏移(版本无关)。input=PE 字节/段名/段内偏移; output=绝对 fo。
+    预期=段 VA/RAW 随版本整体位移时, 桩随段搬家(RIP 相对 call 自动跟随), 不写死绝对 FO。"""
+    secs = pe_backend.parse_pe_sections(data)
+    s = next((x for x in secs if x.name == name), None)
+    if s is None:
+        raise PatchError(f"缺少段 {name}")
+    return s.raw_ptr + delta
+
+
+_S16_STUB_DELTA = 0x38F        # malloc_h 段内偏移(旧 FO 0xD5EFD8F - 段 raw 0xD5EFA00)
+_S16_STUB_FO = 0xD5EFD8F        # v1.5.18 兼容常量; 新版请用 _section_slot_fo(data,"malloc_h",_S16_STUB_DELTA)
 _S16_LEA = bytes.fromhex("488d8424e0150100")    # lea rax,[rsp+0x115e0](渲染串头, 8B)
 _S16_STUB = (
     bytes.fromhex("48834c240820")       # or qword [rsp+8],0x20     props |= faint
@@ -1042,8 +1057,9 @@ _S16_STUB = (
 
 
 
-_S14_STUB_FO = 0xD5EF9A9         # google_i 洞空段(0xd5ef9a9..0xd5ef9f0, 71B), 桩占 51B
-_S14_STUB_RVA = 0xF8D01A9        # = _S14_STUB_FO - 0xd5ef800 + 0xf8d0000
+_S14_STUB_DELTA = 0x1A9         # google_i 段内偏移(旧 FO 0xD5EF9A9 - 段 raw 0xD5EF800)
+_S14_STUB_FO = 0xD5EF9A9         # v1.5.18 兼容常量; 新版请用 _section_slot_fo(data,"google_i",_S14_STUB_DELTA)
+_S14_STUB_RVA = 0xF8D01A9        # v1.5.18 兼容常量; 新版请用 file_off_to_rva(动态 fo)
 _S14_STYLE_DISP = 0xB40          # stub 内参数 Style 基址 = [rsp+0xb38+8](call 后 rsp 下移 8)
 _S14_STORE = bytes.fromhex("48899c24c80d0000")  # highlight+0x1d mov [rsp+0xdc8],rbx (8B)
 # stub: 重放 store + 改参数 Style: props/attrs 清 fg|bg(0xC00) 置 reverse(0x08)
@@ -1061,6 +1077,7 @@ _S14_STUB = (
 
 
 
+_S24_DELTA = 0x180           # google_i 段内偏移(旧 FO 0xD5EF980 - 段 raw 0xD5EF800), 段布局版本无关
 _S24_MAGIC = b"S24\x01"
 _S24_CODE = 37
 

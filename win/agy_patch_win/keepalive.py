@@ -325,8 +325,8 @@ def _resolve_keepalive(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[t
     _mk("keepalive_pings_env",
         "modelapiccpa.keepAlivePings -> 读 AGY_CACHE_MAX_TOUCHES(默认 4, 0 禁用)",
         kp_body_fo, bytes.fromhex(
-            "4885c0742748895c24304889442428488b50504889d8488d1d8d570101b91e000000ffd2"
-            "0f1f400084c0750431c0c9c3488b542428488b5230488b442430488d1dc8380301b92100"
+            "4885c0742748895c24304889442428488b50504889d8488d1db7a40301b91e000000ffd2"
+            "0f1f400084c0750431c0c9c3488b542428488b5230488b442430488d1da5890501b92100"
             "0000ffd2c9c3"),
         body)
 

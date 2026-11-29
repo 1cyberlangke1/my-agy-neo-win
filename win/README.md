@@ -9,14 +9,14 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 
 | 组件 | Windows 方案 | 状态 |
 | :--- | :--- | :--- |
-| 二进制补丁器 | `patch_agy_win.py` + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ **上游 149 个二进制站点全部落地**（51 配置展开 167 站点），`--probe/--apply/--revert` |
+| 二进制补丁器 | `patch_agy_win.py`（shim）+ `agy_patch_win/` 包 + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ **适配 agy v1.5.20，170 站点全绿**，`--probe/--apply/--revert` 四层验证通过（详见 `references/windows-v1.5.20-upgrade.md`） |
 | 运行时脚本 `title.sh` / `statusline.sh` | `title.sh` 原版原样运行；`statusline_win.sh` = 原版副本 + 3 处本机适配（上游 `statusline.sh` 零改动） | ✅ 实测运行 |
 | 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要；上游原版零改动，Windows 用副本 `hub-wrapper_win.sh`（二进制 fallback + 删除 macOS Keychain 块） | ✅ 可用 |
 | MCP `consult_gemini` | TCP loopback 适配（`consult_gemini/_compat.py`） | ✅ 已适配 |
 | 系统提示词模板覆盖 | `prompt_templates_win.py`（复用 `templates/`，PE 地址换算） | ✅ 已适配 |
 
 按语义分篇的站点文档见 `references/`：补丁引擎总览、palette 与排版、CoT 渲染、
-待办行、keepalive 遥测、运行时脚本与 hub、模板覆盖、审查与遥测逆向、v1.5.19 新语义域，共 9 篇。
+待办行、keepalive 遥测、运行时脚本与 hub、模板覆盖、审查与遥测逆向、v1.5.19 新语义域、v1.5.20 升级记录，共 10 篇。
 
 ## 1b. `win/` 目录结构
 
@@ -25,7 +25,13 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 ```
 win/
 ├── README.md                    本文件
-├── patch_agy_win.py             PE 补丁器（数据驱动，站点在 sites_win.json）
+├── patch_agy_win.py             PE 补丁器 shim（转发到 agy_patch_win/ 包）
+├── agy_patch_win/               补丁器实现包（按语义域分模块）
+│   ├── base.py                  共享常量 / 形状指纹 / cave / x64 工具
+│   ├── color_scheme.py          #46/#47 动态落点 resolver（v1.5.20 新增）
+│   ├── cortex.py / palette.py / tui_styles.py / thoughts.py
+│   ├── pending.py / keepalive.py
+│   └── registry.py / ops.py     站点调度 / CLI
 ├── pe_backend.py                PE 段表 / Go pclntab 符号定位
 ├── sites_win.json               站点数据（锚点 / 原始字节 / 补丁字节）
 ├── x64codec.py                  x86-64 跳转与重定位编码
@@ -48,7 +54,8 @@ win/
     ├── windows-runtime-and-hub.md          运行时脚本与 consult-gemini hub
     ├── windows-prompt-templates.md         系统提示词模板覆盖
     ├── windows-monitoring-teardown.md      审查与遥测体系逆向（isMonitorEnabled 总闸定性）
-    └── windows-new-domains.md              v1.5.19 新语义域 x64 适配 + 行为层验证(A/B/C)
+    ├── windows-new-domains.md              v1.5.19 新语义域 x64 适配 + 行为层验证(A/B/C)
+    └── windows-v1.5.20-upgrade.md          v1.5.20 全量重适配：符号/站点/动态落点/四层验证
 ```
 
 上游文件（`patch_agy.py`、`probe_agy.py`、`prompt_templates.py`、`templates/`）仍在仓库根，
@@ -123,7 +130,7 @@ VS Code 扩展若 spawn `~/.gemini/bin/agy`，还需把 `hub-wrapper_win.sh` 装
 `hub-wrapper_win.sh` 基于上游原版副本，仅 2 处本机适配：二进制 fallback（优先 `~/.local/bin/agy`，
 回退 `%LOCALAPPDATA%\agy\bin\agy.exe`）+ 删除 macOS Keychain/SSH 修复块（Windows 无 launchctl /
 security / Keychain，SSH 变量也不参与凭据选择）。实测 `zsh hub-wrapper_win.sh --version` 转发
-agy.exe 输出 `1.5.18`。
+agy.exe 输出 `1.5.20`（当前安装版本）。
 
 ## 3b. 本机配置速查（环境变量 / conf / 字体）
 
@@ -193,26 +200,17 @@ apply 时会生成 `<exe>.tplbak` 整文件备份，revert 从它恢复（字节
 
 | 工具 | 验证什么 | 实测结果 |
 | :--- | :--- | :--- |
-| `patch_agy_win.py --probe` | 站点锚点唯一、字节匹配、幂等 | 70/70 |
-| `sites_diff_win.py <stock> <patched>` | 同版本 stock/patched 只改补丁字节、周边零漂移 | 70 站点 0 漂移 |
+| `patch_agy_win.py --probe` | 站点锚点唯一、字节匹配、形状指纹、幂等 | **170/170**（v1.5.20） |
+| `sites_diff_win.py <stock> <patched>` | 同版本 stock/patched 只改补丁字节、周边零漂移 | 170 站点 0 漂移 |
 | `probe_agy_win.py <stock> <patched> <dir>` | TUI 屏幕快照 diff（本地 mock Gemini + pywinpty） | 实测可见差异：`> hello` 的 `───` 横线与空输入框行消失（`render_user_prompt_no_rule_25` + sticky header 单行），`▸ Thought` 行两侧一致 |
 | `wire_agy_win.py <stock> <patched>` | `--print` 请求体 diff（本地 recorder） | 规范化后 system prompt 长度相同，差异仅运行噪音（临时目录/UUID） |
-| `probe_agy_win.py live --binary <exe>` | 原作者语义验证：SessionId / keepalive telemetry / DEC 2031 / /thinking 折叠 / 浅色代码主题 | 已跑通；补丁后 exe 报告**真实缺失**（见下） |
+| `probe_agy_win.py live --binary <patched>` | 原作者语义验证：SessionId / keepalive telemetry / DEC 2031 / /thinking 折叠 / 浅色代码主题 | **v1.5.20 全绿**：`ok: SessionId, keepalive(state=1,left=12), 512K, DEC 2031 (237->254 + light code), /thinking off\|on orthogonal` |
 
-**`live` 探针实测补丁后 exe 的真实缺失（证据化待办）**：
-```
-FAIL: StatusLineData.cache_keepalive missing;
-      DEC 2031 switch failed (2031h=True, osc=1->1, dark237=False, light254=False);
-      high + /thinking off did not fold to 1-line title without token count;
-      adaptive light code theme failed
-```
-`context_window_size>=1M` 未报错 → statusline 确在 Windows 运行并采集到数据，故以上是**真的未实现站点**：
-1. keepalive telemetry（`StatusLineData.CacheKeepalive` 字段）——需 cave leaf 计算打包值 + statusline 字段映射
-2. DEC 2031 实时明暗用户栏（dark237/light254）——需 Site #34 极性机制
-3. `/thinking` 折叠（`stepContent` #54 系列）
-4. 自适应浅色代码主题（#58c/#58d，依赖 Site #34）
-
-第 2、4 项共同根：x64 `SetTerminalBackground` 把极性写进堆结构 `[rax+0x3f]`（`mallocgcSmall 0x50`），**无固定可写字节**；需在 x64 上注入固定地址极性机制才能实现。
+> **历史记录（已全部解决）**：v1.5.18 早期 `live` 探针曾报告 4 项缺失（keepalive telemetry /
+> dark237-light254 实时用户栏 / `/thinking` 折叠 / 自适应浅色代码主题）。这些站点随后逐一实现：
+> keepalive 用 `.data` 页尾活字节 + trimLastBlock cave；#34 用 x64 `SetTerminalBackground`
+> 极性写入重定向到可执行 cave（sil→237/254 写死区字节），从而 #58 浅色代码主题也生效；
+> #54 用 stepContent 折叠。v1.5.20 上四项连同新站点全部语义层通过。
 
 **stock vs patched 差异证据（原作者 `live` 探针，同一场景两份 exe）**：
 
@@ -220,12 +218,12 @@ FAIL: StatusLineData.cache_keepalive missing;
 | :--- | :--- | :--- | :--- |
 | SessionId（gateway 请求） | missing | 通过 | ✅ `gateway_session_id` 站点已证明生效 |
 | DEC 2031 序列（2031h） | False | True | ✅ `color_scheme_dec2031` 序列已证明生效 |
-| cache_keepalive | missing | missing | ❌ keepalive telemetry 未实现 |
-| dark237/light254 实时明暗 | False | False | ❌ Site #34 实时用户栏未实现 |
-| /thinking 折叠 | 失败 | 失败 | ❌ #54 未实现 |
-| 自适应浅色代码主题 | 失败 | 失败 | ❌ #58 未实现 |
+| cache_keepalive | missing | 通过 | ✅ keepalive telemetry（state=1,left=12） |
+| dark237/light254 实时明暗 | False | True | ✅ Site #34 实时用户栏（237→254） |
+| /thinking 折叠 | 失败 | 通过 | ✅ #54 折叠为单行 |
+| 自适应浅色代码主题 | 失败 | 通过 | ✅ #58 浅色代码主题 |
 
-这张表就是"哪些站点真的生效、哪些真的缺"的可证伪证据：2 项已证明生效，4 项已证明缺失。
+这张表是"哪些站点真的生效"的可证伪证据：v1.5.20 上全部站点均已在语义层证明生效。
 
 ### 4c. 已实锤验证的锚点与事实（可复现）
 
@@ -265,7 +263,7 @@ VS Code 扩展端无需改动。
 
 1. `~/.gemini/bin/`：`hub-wrapper.sh`（= `win/hub-wrapper_win.sh` 副本）+ `agy.cmd`
    shim（`zsh.exe hub-wrapper.sh %*`）——上游把 hub-wrapper 装成 `~/.gemini/bin/agy`，
-   Windows 需要 `.cmd` 后缀才能被 spawn。冒烟：`agy.cmd --version` → `1.5.18` exit0。
+   Windows 需要 `.cmd` 后缀才能被 spawn。冒烟：`agy.cmd --version` → `1.5.20` exit0。
    VS Code 扩展若要求无后缀的 `agy`，Windows 侧 spawn 本身不支持（扩展未官方支持 Windows），
    以 `agy.cmd` 为准。
 2. MCP 注册：`~/.gemini/config/mcp_config.json` 的 `mcpServers` 加
