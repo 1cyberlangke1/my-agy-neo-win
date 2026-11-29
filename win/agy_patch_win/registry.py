@@ -49,6 +49,11 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
                 "render.HighlightCode",
                 "render.newMarkdownInputs",
                 "render.(*markdownCache).render",
+                # v1.5.19 上游新增组(work-efficiently / subagent-models): 短名未进 TARGET_SYMBOLS, 按全名补齐。
+                "mixins.(*WorkEfficientlySection).ShouldInclude",
+                "prehooks.newWorkEfficientlyReminderHook.func1",
+                "cortex.(*CascadeManager).populatePlatformModels",
+                "modelutils.SubagentModelsFromAvailableModels",
             },
         )
     )

@@ -16,7 +16,7 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 | 系统提示词模板覆盖 | `prompt_templates_win.py`（复用 `templates/`，PE 地址换算） | ✅ 已适配 |
 
 按语义分篇的站点文档见 `references/`：补丁引擎总览、palette 与排版、CoT 渲染、
-待办行、keepalive 遥测、运行时脚本与 hub、模板覆盖、审查与遥测逆向，共 8 篇。
+待办行、keepalive 遥测、运行时脚本与 hub、模板覆盖、审查与遥测逆向、v1.5.19 新语义域，共 9 篇。
 
 ## 1b. `win/` 目录结构
 
@@ -34,6 +34,8 @@ win/
 ├── capture_prompt_win.py        loopback 请求录制
 ├── wire_agy_win.py              线上形态比对
 ├── sites_diff_win.py            stock/patched 字节漂移比对
+├── verify_new_domains_win.py    行为验证: work-efficiently(A) + subagent-models(C)
+├── verify_reminder_win.py       行为验证: reminder hook(B), smart recorder 造单工具轮
 ├── prompt_templates_win.py      系统提示词模板覆盖
 ├── statusline_win.sh            statusline.sh 的本机适配副本
 ├── hub-wrapper_win.sh           hub-wrapper.sh 的本机适配副本
@@ -45,7 +47,8 @@ win/
     ├── windows-keepalive-telemetry.md      keepalive 遥测
     ├── windows-runtime-and-hub.md          运行时脚本与 consult-gemini hub
     ├── windows-prompt-templates.md         系统提示词模板覆盖
-    └── windows-monitoring-teardown.md      审查与遥测体系逆向（isMonitorEnabled 总闸定性）
+    ├── windows-monitoring-teardown.md      审查与遥测体系逆向（isMonitorEnabled 总闸定性）
+    └── windows-new-domains.md              v1.5.19 新语义域 x64 适配 + 行为层验证(A/B/C)
 ```
 
 上游文件（`patch_agy.py`、`probe_agy.py`、`prompt_templates.py`、`templates/`）仍在仓库根，

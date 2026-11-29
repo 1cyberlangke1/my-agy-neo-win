@@ -407,6 +407,9 @@
  "sticky_header_pin_height_31a": [
   "6bf75011f6f9116c"
  ],
+ "subagentModelsGate_bypass": [
+  "668ceb43687e363e"
+ ],
  "thinking_shows_label_not_snippet": [
   "99045c147c49dc7d"
  ],
@@ -534,5 +537,11 @@
   "e4a6a0577479b2b4",
   "3916d86ebebe1038",
   "668ceb43687e363e"
+ ],
+ "workEfficientlyReminderHook_nil": [
+  "d258301234097ec9"
+ ],
+ "workEfficientlyShouldInclude_false": [
+  "9d355c08b90a87dc"
  ]
 }

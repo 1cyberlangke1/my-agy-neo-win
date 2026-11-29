@@ -659,6 +659,42 @@
       "strategy": "site50_elapsed_aside",
       "domain": "pending-line",
       "note": "#50d-#50i: 待办行末尾的灰色旁注 (8s ⋅ thinking) / (1m 5s ⋅ deep in thought), 窄了先丢动词再丢整段; compactingLabel 改写成 elapsedSuffix(m, termWidth, textLen, kind), pendingLineView 的 phase-timer 死段改成调它, fitPendingLabel 把旁注排到 … 之后"
+    },
+    {
+      "id": "workEfficientlyShouldInclude_false",
+      "symbol": "mixins.(*WorkEfficientlySection).ShouldInclude",
+      "strategy": "replace_bytes",
+      "func_off": "0x0",
+      "original": "b801000000c3",
+      "patched": "31c0909090c3",
+      "verify_after": "cccccccc",
+      "verify_after_off": 6,
+      "domain": "work-efficiently",
+      "note": "上游 v1.5.19 work-efficiently 组(1/2): ShouldInclude 恒 false, 丢弃 949 字符的 <work_efficiently> 段。x64 入口 mov eax,1;ret(6B) -> xor eax,eax;nop*3;ret(6B), 后面 INT3 填充做锚点"
+    },
+    {
+      "id": "workEfficientlyReminderHook_nil",
+      "symbol": "prehooks.newWorkEfficientlyReminderHook.func1",
+      "strategy": "replace_bytes",
+      "func_off": "0x0",
+      "original": "493b66100f866f020000",
+      "patched": "31c031db31c9c3909090",
+      "verify_after": "554889e54883",
+      "verify_after_off": 10,
+      "domain": "work-efficiently",
+      "note": "上游 v1.5.19 work-efficiently 组(2/2): reminder hook 恒返回 (nil,nil), 去掉单工具轮后的 <SYSTEM_MESSAGE> 提醒。x64 Go ABI 返回 rax=result,rbx=err.itab,rcx=err.data(兄弟 newMessageDeliveryHook.func1 的 morestack 桩保存此三寄存器为证); 覆盖前10B(cmp+jbe 完整边界) -> xor eax,eax;xor ebx,ebx;xor ecx,ecx;ret;nop*3, 直接 ret 不执行从 push rbp 起的余下序言"
+    },
+    {
+      "id": "subagentModelsGate_bypass",
+      "symbol": "populatePlatformModels",
+      "strategy": "replace_bytes",
+      "func_off": "0x1e7",
+      "original": "7434",
+      "patched": "eb28",
+      "verify_after": "488b08904885c9",
+      "verify_after_off": 2,
+      "domain": "subagent-models",
+      "note": "上游 v1.5.19 subagent-models 组: 绕过 enable-subagent-dropdown-models gate, 解锁 invoke_subagent/agent.md/run_workflow 的显式下拉模型。mapaccess2_faststr 后 je false(+0x34->0x2ce06bd) -> jmp true(+0x28->0x2ce06b1 mov rax,[rsp+0x40] 载完整 FetchAvailableModelsResponse, fallthrough 到 call SubagentModelsFromAvailableModels)"
     }
   ]
 }
