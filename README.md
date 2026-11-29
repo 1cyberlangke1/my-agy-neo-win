@@ -65,6 +65,22 @@ up the terminal UI.
   [`templates/v1.5.20/`](./templates/v1.5.20/README.md)), verified by SHA-256 against Google's
   stock templates before patching.
 
+**Multimodal hygiene (skills, audio guard hook, and MCP screenshot defaults)**
+- Ships two Antigravity-only skills ([`skills/visual-inspect/`](./skills/visual-inspect/SKILL.md)
+  and [`skills/audio-inspect/`](./skills/audio-inspect/SKILL.md)), synced as real files into
+  `~/.gemini/config/skills/` on `--apply` (never symlinked, so `ReadFileTool`'s `EvalSymlinks`
+  permission check keeps built-in read auto-approval across workspaces), isolating multi-image
+  review, Chrome DevTools loops, and transcoded audio review into fresh one-shot `1×` subagents.
+- Ships a `PreToolUse` `read_file|view_file` guard
+  ([`hooks/scripts/audio_read_guard.sh`](./hooks/scripts/audio_read_guard.sh), merged cleanly into
+  `~/.gemini/config/hooks.json` under `"audio-read-guard"` without overwriting other user hooks)
+  that blocks oversized raw audio (`>500 KB` uncompressed `.wav`/`.flac`/`.aiff`/`.caf`/`.pcm`,
+  `>10 MB` compressed audio) with explicit `ffmpeg` transcoding commands into `/tmp/agy-audio/`
+  instead of silently mutating tool inputs.
+- Provides a sanitized [`mcp_config.example.json`](./mcp_config.example.json) reference for
+  `chrome-devtools-mcp` (`--screenshotFormat=webp --screenshotQuality=80 --screenshotMaxWidth=1536`,
+  leaving `--screenshotMaxHeight` unset so `fullPage` captures stay readable).
+
 ## Safety model
 
 - **Clean backup rebuilds.** Every `--apply` starts from `~/.local/bin/agy.v1.5.20.orig` and
@@ -85,7 +101,8 @@ Requires macOS on Apple silicon, Python 3.12+, `jq`, and Xcode Command Line Tool
 
 1. Place stock `agy v1.5.20` at `~/.local/bin/agy`.
 2. Apply the binary patch and install `~/.gemini/bin/agy` (`hub-wrapper.sh`), `statusline.sh`,
-   `title.sh`, and `agy-neo.conf` (defaults to `AUTO_COMPACT_WINDOW=512K`):
+   `title.sh`, `agy-neo.conf` (defaults to `AUTO_COMPACT_WINDOW=512K`), plus the `skills/` and
+   `audio-read-guard` hook in `~/.gemini/config/`:
    ```sh
    mkdir -p ~/.gemini/bin
    python3 patch_agy.py --apply
@@ -146,6 +163,7 @@ editing `agy_patch/`. Remove the previous `.orig` backup once the new release is
 | [`templates/v1.5.20/`](./templates/v1.5.20/README.md) | System-prompt overrides and stock SHA-256 digests for `agy v1.5.20`. |
 | [`hub-wrapper.sh`](./hub-wrapper.sh) | Installed at `~/.gemini/bin/agy`: exports `agy-neo.conf` keepalive and auto-compact policy and routes gateway/`--hub` sessions. |
 | [`agy-neo.conf`](./agy-neo.conf), [`statusline.sh`](./statusline.sh), [`title.sh`](./title.sh) | Policy file (`~/.gemini/antigravity-cli/agy-neo.conf`), zero-fork `<app_data_dir>`-aware status line (`CacheKeepalive` & `AUTO_COMPACT_WINDOW`), and OSC 2 terminal title script (`<glyph> <dir> ⋅ <title>`). |
+| [`skills/`](./skills/), [`hooks/`](./hooks/), [`mcp_config.example.json`](./mcp_config.example.json) | Antigravity-only multimodal skills (`visual-inspect`, `audio-inspect`), `PreToolUse` `audio-read-guard` hook + script synced on `--apply`, and sanitized `chrome-devtools-mcp` WebP screenshot reference config. |
 | [`consult_gemini_mcp.py`](./consult_gemini_mcp.py) | MCP server delegating queries to a shared `agy acp` process. |
 | [`assets/`](./assets) | Hero SVG rendered from the patch's own spinner frames and palette. |
 | [`diagnostics/`](./diagnostics) | Standalone upstream protocol and cache-TTL probes kept for reference. |
