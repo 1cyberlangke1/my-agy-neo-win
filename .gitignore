@@ -12,6 +12,11 @@ AGENTS.md
 # Session handoff notes (local only).
 HANDOFF.md
 
+# Local task-planning working memory (not for publication).
+task_plan.md
+findings.md
+progress.md
+
 # Google's originals, captured from the binary for local review; never published.
 templates/*/stock/
 templates/*/go_generated.md
