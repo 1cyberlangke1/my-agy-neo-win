@@ -577,7 +577,7 @@ def _resolve_keepalive_sites(
     sites.append(
         PatchSite(
             "cache-keepalive",
-            'types.StatusLineData -> map trailing +0x148 slot to CacheKeepalive `json:"cache_keepalive,omitempty"`',
+            'types.StatusLineData -> map trailing slot to CacheKeepalive `json:"cache_keepalive,omitempty"`',
             VM_BASE + last_slot_off,
             last_slot_off,
             orig_sf,
