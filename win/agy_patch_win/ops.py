@@ -153,7 +153,13 @@ def main() -> int:
         if args.probe:
             return cmd_probe(path)
         if args.apply:
-            return cmd_apply(path)
+            rc = cmd_apply(path)
+            # 同步 Windows 适配的 skills/hooks 到 ~/.gemini/config/（仅默认安装路径，避免污染沙箱副本）
+            # input=apply 动作+二进制路径; output=skills/hooks 同步; 预期=幂等+不覆盖用户已有 hook
+            if path.resolve() == pathlib.Path(DEFAULT_BINARY).resolve():
+                from .sync_extra import sync_skills_hooks
+                sync_skills_hooks()
+            return rc
         if args.revert:
             return cmd_revert(path)
         if args.accept_shapes:

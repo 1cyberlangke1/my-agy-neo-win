@@ -1,0 +1,19 @@
+{
+  "$comment": "Windows reference (not auto-installed). This machine's ~/.gemini/config/mcp_config.json uses playwright (@playwright/mcp@latest) for browser checks, so visual-inspect skill routes browser work to playwright, not chrome-devtools. To use chrome-devtools-mcp instead, merge the server below into mcp_config.json. npx is on PATH; Chrome required. Screenshot defaults: webp/quality 80/maxWidth 1536.",
+  "mcpServers": {
+    "chrome-devtools": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "chrome-devtools-mcp@latest",
+        "--no-usage-statistics",
+        "--no-performance-crux",
+        "--redact-network-headers",
+        "--screenshotFormat=webp",
+        "--screenshotQuality=80",
+        "--screenshotMaxWidth=1536"
+      ],
+      "env": {}
+    }
+  }
+}

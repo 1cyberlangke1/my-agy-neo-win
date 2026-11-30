@@ -10,13 +10,15 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 | 组件 | Windows 方案 | 状态 |
 | :--- | :--- | :--- |
 | 二进制补丁器 | `patch_agy_win.py`（shim）+ `agy_patch_win/` 包 + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ **适配 agy v1.5.20，170 站点全绿**，`--probe/--apply/--revert` 四层验证通过（详见 `references/windows-v1.5.20-upgrade.md`） |
-| 运行时脚本 `title.sh` / `statusline.sh` | `title.sh` 原版原样运行；`statusline_win.sh` = 原版副本 + 3 处本机适配（上游 `statusline.sh` 零改动） | ✅ 实测运行 |
+| 运行时脚本 `title.sh` / `statusline.sh` | `title.sh` 原版原样运行；`statusline_win.sh` = 原版副本 + 4 处本机适配（PATH git / tail / 注册表明暗 / max effort 档）——上游 `statusline.sh` 零改动 | ✅ 实测运行（含 `max` 档渲染 `Ne-max`） |
 | 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要；上游原版零改动，Windows 用副本 `hub-wrapper_win.sh`（二进制 fallback + 删除 macOS Keychain 块） | ✅ 可用 |
 | MCP `consult_gemini` | TCP loopback 适配（`consult_gemini/_compat.py`） | ✅ 已适配 |
-| 系统提示词模板覆盖 | `prompt_templates_win.py`（复用 `templates/`，PE 地址换算） | ✅ 已适配 |
+| 系统提示词模板覆盖 | `prompt_templates_win.py`（复用 `templates/`，PE 地址换算） | ✅ 已适配（`--version 1.5.20` 5/5） |
+| 多模态 skills / audio hook | `win/skills/{audio-inspect,visual-inspect}/`（Windows 适配副本）+ `win/hooks/`（audio-read-guard，走 MSYS2 zsh+python3），apply 默认安装路径时自动同步到 `~/.gemini/config/` | ✅ 实测同步 + hook allow/deny（详见 `references/windows-multimodal.md`） |
+| MCP 截图参考 | `win/mcp_config.example.json`（chrome-devtools WebP 参数参考；本机实际用 playwright，不自动装） | ✅ 参考 |
 
 按语义分篇的站点文档见 `references/`：补丁引擎总览、palette 与排版、CoT 渲染、
-待办行、keepalive 遥测、运行时脚本与 hub、模板覆盖、审查与遥测逆向、v1.5.19 新语义域、v1.5.20 升级记录，共 10 篇。
+待办行、keepalive 遥测、运行时脚本与 hub、模板覆盖、审查与遥测逆向、v1.5.19 新语义域、v1.5.20 升级记录、多模态新功能适配，共 11 篇。
 
 ## 1b. `win/` 目录结构
 
@@ -45,6 +47,9 @@ win/
 ├── prompt_templates_win.py      系统提示词模板覆盖
 ├── statusline_win.sh            statusline.sh 的本机适配副本
 ├── hub-wrapper_win.sh           hub-wrapper.sh 的本机适配副本
+├── skills/                      多模态 skills 的 Windows 适配副本（audio-inspect / visual-inspect）
+├── hooks/                       audio-read-guard hook（hooks.json + scripts/audio_read_guard_win.sh）
+├── mcp_config.example.json      chrome-devtools 截图参数参考（不自动装）
 └── references/
     ├── windows-patch-engine.md             补丁引擎：PE/pclntab/策略/cave/形状指纹/验证
     ├── windows-palette-typography.md       #12–#25 palette 与工具行排版
@@ -55,7 +60,8 @@ win/
     ├── windows-prompt-templates.md         系统提示词模板覆盖
     ├── windows-monitoring-teardown.md      审查与遥测体系逆向（isMonitorEnabled 总闸定性）
     ├── windows-new-domains.md              v1.5.19 新语义域 x64 适配 + 行为层验证(A/B/C)
-    └── windows-v1.5.20-upgrade.md          v1.5.20 全量重适配：符号/站点/动态落点/四层验证
+    ├── windows-v1.5.20-upgrade.md          v1.5.20 全量重适配：符号/站点/动态落点/四层验证
+    └── windows-multimodal.md              max effort 档 + 多模态 skills/audio hook/MCP 截图参考的 Windows 适配
 ```
 
 上游文件（`patch_agy.py`、`probe_agy.py`、`prompt_templates.py`、`templates/`）仍在仓库根，

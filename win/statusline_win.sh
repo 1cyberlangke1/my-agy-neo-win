@@ -299,7 +299,7 @@ SEG_TXT+=("$MODE_GLYPH")
 
 # ─── 6. Atomic Block 2: Selected Model + Thinking Effort (Pastel Lavender) ────
 # Periodic-table shorthand for Gemini 4 families: Neon -> Ne, Carbon -> C, Argon -> Ar,
-# Hydrogen -> H, paired with low | med | high | xhigh (e.g. Ne-xhigh, C-med, Ar-high, H-xhigh).
+# Hydrogen -> H, paired with low | med | high | xhigh | max (e.g. Ne-xhigh, C-med, Ar-high, H-max).
 local MODEL_PROBE="${MODEL_ID:l} ${MODEL_DISPLAY:l}"
 local MODEL_ABBR=""
 case "$MODEL_PROBE" in
@@ -313,7 +313,7 @@ case "$MODEL_PROBE" in
     RAW_M="${${RAW_M:l}// /-}"
     RAW_M="${RAW_M#models/}"
     RAW_M="${RAW_M#gemini-}"
-    if [[ "$RAW_M" =~ '^(.*)-(xhigh|high|medium|med|low)$' ]]; then
+    if [[ "$RAW_M" =~ '^(.*)-(max|xhigh|high|medium|med|low)$' ]]; then
       RAW_M="${match[1]}"
     fi
     MODEL_ABBR="${RAW_M:-model}"
@@ -321,14 +321,15 @@ case "$MODEL_PROBE" in
 esac
 
 local EFF_RAW="${EFFORT:l}"
-if [[ -z "$EFF_RAW" && "${MODEL_DISPLAY:l}" =~ '\((xhigh|high|medium|med|low)\)' ]]; then
+if [[ -z "$EFF_RAW" && "${MODEL_DISPLAY:l}" =~ '\((max|xhigh|high|medium|med|low)\)' ]]; then
   EFF_RAW="${match[1]}"
-elif [[ -z "$EFF_RAW" && "${MODEL_ID:l}" =~ '-(xhigh|high|medium|med|low)$' ]]; then
+elif [[ -z "$EFF_RAW" && "${MODEL_ID:l}" =~ '-(max|xhigh|high|medium|med|low)$' ]]; then
   EFF_RAW="${match[1]}"
 fi
 
 local EFF_ABBR=""
 case "$EFF_RAW" in
+  max)        EFF_ABBR="max" ;;
   xhigh)      EFF_ABBR="xhigh" ;;
   high)       EFF_ABBR="high" ;;
   medium|med) EFF_ABBR="med" ;;
