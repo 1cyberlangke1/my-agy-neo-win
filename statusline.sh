@@ -314,6 +314,10 @@ case "$MODEL_PROBE" in
   *carbon*)   MODEL_ABBR="C" ;;
   *argon*)    MODEL_ABBR="Ar" ;;
   *hydrogen*) MODEL_ABBR="H" ;;
+  *devin*6?2*astra*) MODEL_ABBR="dv:6.2-astra" ;;
+  *devin*6?2*sol*)   MODEL_ABBR="dv:6.2-sol" ;;
+  *6?2*astra*)       MODEL_ABBR="6.2-astra" ;;
+  *6?2*sol*)         MODEL_ABBR="6.2-sol" ;;
   *)
     local RAW_M="${MODEL_ID:-${MODEL_DISPLAY:-Model}}"
     RAW_M="${${RAW_M%% · *}%% \(*\)}"

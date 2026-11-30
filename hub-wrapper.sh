@@ -53,7 +53,16 @@ use_local_gateway() {
   export AGY_LLM_GATEWAY_URL="${AGY_LLM_GATEWAY_URL:-$GOOGLE_GEMINI_BASE_URL}"
   export AGY_LLM_GATEWAY_API_KEY="${AGY_LLM_GATEWAY_API_KEY:-$GEMINI_API_KEY}"
   export AGY_LLM_GATEWAY_WIRE_PROTOCOL="${AGY_LLM_GATEWAY_WIRE_PROTOCOL:-genai}"
-  export AGY_LLM_GATEWAY_MODELS="${AGY_LLM_GATEWAY_MODELS:-gemini-4-neon-low,gemini-4-neon-medium,gemini-4-neon-high,gemini-4-neon-xhigh,gemini-4-carbon-low,gemini-4-carbon-medium,gemini-4-carbon-high,gemini-4-argon-low,gemini-4-argon-medium,gemini-4-argon-high,gemini-4-hydrogen-low,gemini-4-hydrogen-medium,gemini-4-hydrogen-high,gemini-4-hydrogen-xhigh,gemini-3.8-flash-medium,gemini-3.8-flash-high}"
+  # Respect rich models.list in ~/.gemini/config/config.json (which carries displayName,
+  # maxTokens, maxOutputTokens, supportsThinking, and supportsThoughtCirculation for custom
+  # gateway models such as GPT/Devin) unless AGY_LLM_GATEWAY_MODELS is explicitly set.
+  if [[ -z "${AGY_LLM_GATEWAY_MODELS:-}" ]]; then
+    local jq_bin=""
+    jq_bin="$(PATH="/usr/bin:/opt/homebrew/bin:/usr/local/bin:${PATH:-}" command -v jq 2>/dev/null || true)"
+    if [[ -z "$jq_bin" ]] || ! "$jq_bin" -e '(.models.list | type == "array") and ([.models.list[] | select((.modelId // "") != "")] | length > 0)' "$HOME/.gemini/config/config.json" >/dev/null 2>&1; then
+      export AGY_LLM_GATEWAY_MODELS="gemini-4-neon-low,gemini-4-neon-medium,gemini-4-neon-high,gemini-4-neon-xhigh,gemini-4-carbon-low,gemini-4-carbon-medium,gemini-4-carbon-high,gemini-4-argon-low,gemini-4-argon-medium,gemini-4-argon-high,gemini-4-hydrogen-low,gemini-4-hydrogen-medium,gemini-4-hydrogen-high,gemini-4-hydrogen-xhigh,gemini-3.8-flash-medium,gemini-3.8-flash-high"
+    fi
+  fi
   # Background tiers: titles and command safety checks (flash_lite), subagents (flash, pro).
   export AGY_LLM_GATEWAY_TIER_FLASH_LITE="${AGY_LLM_GATEWAY_TIER_FLASH_LITE:-gemini-4-hydrogen-high}"
   export AGY_LLM_GATEWAY_TIER_FLASH="${AGY_LLM_GATEWAY_TIER_FLASH:-gemini-4-neon-xhigh}"

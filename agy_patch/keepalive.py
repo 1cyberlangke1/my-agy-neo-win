@@ -134,7 +134,7 @@ def _resolve_keepalive_sites(
     # 3a. Skip keepalive registration for all subagents (`parent_cascade_id != ""`).
     br_bounds = funcs["keepAlivesBeforeRequest"]
     sub_guards = [
-        (o + 4, branch_target(word(t), t))
+        (o + 4, branch_target(word(t), t), main_flow)
         for o in range(br_bounds[0], min(br_bounds[1], br_bounds[0] + 0x100), 4)
         if (word(o) & 0xFF00001F) == 0xB4000004
         and (main_flow := branch_target(word(o), o)) is not None
@@ -144,7 +144,7 @@ def _resolve_keepalive_sites(
     ]
     if len(sub_guards) != 1 or sub_guards[0][1] is None:
         raise RuntimeError(f"keepAlives.beforeRequest: expected 1 parent_cascade_id guard, found {sub_guards}")
-    sub_skip_off, sub_early_ret = sub_guards[0]
+    sub_skip_off, sub_early_ret, sub_dead_end = sub_guards[0]
     sub_skip_patched = encode_b(VM_BASE + sub_skip_off, VM_BASE + sub_early_ret)
     sites.append(
         PatchSite(
@@ -154,6 +154,93 @@ def _resolve_keepalive_sites(
             sub_skip_off,
             stock_or_none(sub_skip_off, sub_skip_patched),
             sub_skip_patched,
+        )
+    )
+
+    # 3a2. Skip keepalive (and cancel any running Gemini timer via stopLocked) for custom gateway
+    # placeholder models (e.g. GPT / Devin models), whose upstream prompt caches do not need
+    # Gemini's 4m30s maxOutputTokens=1 touch and reject max_output_tokens < 16.
+    admin_list_bounds = funcs["buildResponseFromAdminModelList"]
+    ph_hits: list[tuple[int, int]] = []
+    for o in range(admin_list_bounds[0], admin_list_bounds[1] - 8, 4):
+        if word(o) == 0x92401063 and (word(o + 4) & 0xFFC003FF) == 0x91000062:
+            ph_base = (word(o + 4) >> 10) & 0xFFF
+            ph_count = 32
+            ph_hits.append((ph_base, ph_count))
+    if len(ph_hits) != 1 or not (0 < ph_hits[0][0] <= 0xFFF):
+        raise RuntimeError(f"buildResponseFromAdminModelList: expected 1 placeholder enum range, found {ph_hits}")
+    ph_base, ph_count = ph_hits[0]
+
+    guard_cave_off = sub_skip_off + 4
+    max_pings_hits = [
+        o
+        for o in range(br_bounds[0], br_bounds[1] - 12, 4)
+        if o != guard_cave_off
+        and word(o + 4) == 0xF10000BF
+        and (word(o + 8) & 0xFF00001F) == 0x5400000D
+        and (
+            (word(o) & 0xFFC003FF) == 0xF94003E5
+            or branch_target(word(o), o) == guard_cave_off
+        )
+    ]
+    if len(max_pings_hits) != 1:
+        raise RuntimeError(f"keepAlives.beforeRequest: expected 1 maxPings<=0 guard, found {len(max_pings_hits)}")
+    max_pings_off = max_pings_hits[0]
+    stop_locked_off = branch_target(word(max_pings_off + 8), max_pings_off + 8)
+    if stop_locked_off is None:
+        raise RuntimeError("keepAlives.beforeRequest: failed to decode maxPings<=0 stopLocked branch")
+    orig_ldr_max_pings = word(max_pings_off) if (word(max_pings_off) & 0xFFC003FF) == 0xF94003E5 else word(guard_cave_off)
+    if (orig_ldr_max_pings & 0xFFC003FF) != 0xF94003E5:
+        raise RuntimeError(f"keepAlives.beforeRequest: unexpected maxPings load {hex(orig_ldr_max_pings)}")
+    max_pings_sp = ((orig_ldr_max_pings >> 10) & 0xFFF) * 8
+    stream_req_sp = max_pings_sp - 8
+    # Verify streamReq stack slot matches `stp x3, x4, [sp, #...]` in prologue (`[sp, #stream_req_sp - 8]`).
+    stp_x3_x4_imm = ((stream_req_sp - 8) // 8) & 0x7F
+    if not any(
+        word(o) == (0xA90013E3 | (stp_x3_x4_imm << 15))
+        for o in range(br_bounds[0], min(br_bounds[1], br_bounds[0] + 0x80), 4)
+    ):
+        raise RuntimeError(
+            f"keepAlives.beforeRequest: could not verify streamReq slot [sp, #{hex(stream_req_sp)}] from prologue"
+        )
+    resume_off = max_pings_off + 12
+    guard_cave_va = VM_BASE + guard_cave_off
+    guard_cave_code = (
+        pack(
+            orig_ldr_max_pings,
+            0xF10000BF,
+        )
+        + encode_b_cond(guard_cave_va + 8, VM_BASE + stop_locked_off, 0xD)
+        + pack(
+            0xF94003E6 | ((stream_req_sp // 8) << 10),
+            0xB4000006 | ((((resume_off - (guard_cave_off + 16)) // 4) & 0x7FFFF) << 5),
+            0xB94000C6,
+            0x510000C6 | (ph_base << 10),
+            0x710000DF | (ph_count << 10),
+        )
+        + encode_b_cond(guard_cave_va + 32, VM_BASE + stop_locked_off, 0x3)
+        + encode_b(guard_cave_va + 36, VM_BASE + resume_off)
+    )
+    if guard_cave_off + len(guard_cave_code) > sub_dead_end:
+        raise RuntimeError("keepAlives.beforeRequest: dead subagent_type block too small for model guard")
+    sites.append(
+        PatchSite(
+            "cache-keepalive",
+            "modelapiccpa.(*keepAlives).beforeRequest -> jump to custom-gateway model keepalive guard",
+            VM_BASE + max_pings_off,
+            max_pings_off,
+            pack(orig_ldr_max_pings),
+            encode_b(VM_BASE + max_pings_off, guard_cave_va),
+        )
+    )
+    sites.append(
+        PatchSite(
+            "cache-keepalive",
+            "modelapiccpa.(*keepAlives).beforeRequest -> skip keepalive on custom gateway placeholder models",
+            guard_cave_va,
+            guard_cave_off,
+            stock_or_none(guard_cave_off, guard_cave_code),
+            guard_cave_code,
         )
     )
 
@@ -556,8 +643,9 @@ def _resolve_keepalive_sites(
     stop_del_calls = _calls_to(data, stop_bounds, mapdel_off)
     stop_rets = find_rets(stop_bounds, cave_entry_offs)
     stop_hit_ret = next((r for r in stop_rets if stop_del_calls and 0 < r - stop_del_calls[0] <= 0x20), None)
-    if len(stop_del_calls) != 1 or stop_hit_ret is None:
-        raise RuntimeError("keepAlives.stopLocked: expected 1 mapdelete_faststr exit")
+    stop_miss_rets = [r for r in stop_rets if r != stop_hit_ret]
+    if len(stop_del_calls) != 1 or stop_hit_ret is None or len(stop_miss_rets) != 1:
+        raise RuntimeError(f"keepAlives.stopLocked: expected 1 hit ret and 1 miss ret, found {len(stop_rets)}")
     sites.append(
         PatchSite(
             "cache-keepalive",
@@ -566,6 +654,16 @@ def _resolve_keepalive_sites(
             stop_hit_ret,
             ret_bytes,
             encode_b(VM_BASE + stop_hit_ret, entry_clear_va),
+        )
+    )
+    sites.append(
+        PatchSite(
+            "cache-keepalive",
+            "modelapiccpa.(*keepAlives).stopLocked -> clear stale keepalive telemetry on miss exit",
+            VM_BASE + stop_miss_rets[0],
+            stop_miss_rets[0],
+            ret_bytes,
+            encode_b(VM_BASE + stop_miss_rets[0], entry_clear_va),
         )
     )
 
