@@ -298,22 +298,32 @@ def _resolve_palette_and_typography_sites(
         gs_tool_off = gs_pal_off + 0xD0
         w_acc_ldr = 0xF94003E1 | ((gs_acc_off // 8) << 10)
         w_tool_ldr = 0xF94003E1 | ((gs_tool_off // 8) << 10)
-        w_acc_ldp = 0xA94007E0 | ((gs_acc_off // 8) << 15)
-        w_tool_ldp = 0xA94007E0 | ((gs_tool_off // 8) << 15)
+        if gs_tool_off <= 0x1F8:
+            w_acc_s18 = 0xA94007E0 | ((gs_acc_off // 8) << 15)
+            w_tool_s18 = 0xA94007E0 | ((gs_tool_off // 8) << 15)
+            s18_extra = lambda o: True
+        else:
+            if gs_tool_off > 0xFFF:
+                raise RuntimeError(f"{gs_name}: palette slot {hex(gs_tool_off)} exceeds 12-bit add immediate")
+            # Frame > 0x1f8: ARM64 ldp imm7 cannot reach; Go emits `add x27, sp, #off; ldp x0, x1, [x27]`
+            w_acc_s18 = 0x910003FB | (gs_acc_off << 10)
+            w_tool_s18 = 0x910003FB | (gs_tool_off << 10)
+            s18_extra = lambda o: word(o + 0x34) == 0xA9400760
         s17_matches = [
             o
-            for o in range(gs_start, gs_end - 0x34, 4)
+            for o in range(gs_start, gs_end - 0x38, 4)
             if word(o) in (w_acc_ldr, w_tool_ldr)
             and word(o + 4) & 0xFF00001F == 0xB4000001
             and word(o + 0x18) == 0xB27C03E0
-            and word(o + 0x30) in (w_acc_ldp, w_tool_ldp)
+            and word(o + 0x30) in (w_acc_s18, w_tool_s18)
+            and s18_extra(o)
         ]
         if len(s17_matches) != 1:
             raise RuntimeError(f"Expected 1 match for Site 17 ({gs_name} Code.Color check), got {len(s17_matches)}")
         s17_off = s17_matches[0]
         s18_off = s17_off + 0x30
         s17_orig, s17_patched = struct.pack("<I", w_acc_ldr), struct.pack("<I", w_tool_ldr)
-        s18_orig, s18_patched = struct.pack("<I", w_acc_ldp), struct.pack("<I", w_tool_ldp)
+        s18_orig, s18_patched = struct.pack("<I", w_acc_s18), struct.pack("<I", w_tool_s18)
     else:
         gs_name = "render.glamourStyleForScheme"
         gs_start, gs_end = funcs["glamourStyleForScheme"]
@@ -537,12 +547,19 @@ def _resolve_palette_and_typography_sites(
     s30_patched = bytes.fromhex("e10340b2")
 
     # 31-33. ConversationModel 1-line sticky header height
-    s31_off = find_unique_anchor(
-        data,
-        funcs["pinHeader"],
-        bytes.fromhex("e24b40f9"),
-        "Site 31 (pinHeader height)",
-    )
+    ph_start, ph_end = funcs["pinHeader"]
+    s31_hits = [
+        o
+        for o in range(ph_start + 8, ph_end - 8, 4)
+        if word(o - 8) & 0xFF00001F == 0xB4000000  # cbz x0, ...
+        and word(o - 4) & 0xFFC003FF == 0xF94003E2  # ldr x2, [sp, #imm]
+        and word(o) in (0xD1000842, 0xD1000442)  # sub x2, x2, #2 | #1
+        and word(o + 4) == 0xF100005F  # cmp x2, #0
+        and word(o + 8) == 0x9A9FC042  # csel x2, x2, xzr, gt
+    ]
+    if len(s31_hits) != 1:
+        raise RuntimeError(f"Expected 1 match for Site 31 (pinHeader height), got {len(s31_hits)}")
+    s31_off = s31_hits[0]
     s31_va = VM_BASE + s31_off
 
     s32_off = find_unique_words(

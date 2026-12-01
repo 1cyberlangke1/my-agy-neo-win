@@ -126,13 +126,16 @@
   "491baecbde00f3eb"
  ],
  "model.(*ConversationModel).renderPendingLight -> always light with the theme path, as Halloween": [
-  "61396d554734907c"
+  "61396d554734907c",
+  "c7b3111cc20aab66"
  ],
  "model.(*ConversationModel).renderPendingLight -> at `medium` speed the band moves a column per 100 ms": [
-  "9cf579ff0dd4639d"
+  "9cf579ff0dd4639d",
+  "18f6a3ab7614245a"
  ],
  "model.(*ConversationModel).renderPendingLight -> at the default speed the band moves a column per 100 ms": [
-  "9cf579ff0dd4639d"
+  "9cf579ff0dd4639d",
+  "18f6a3ab7614245a"
  ],
  "model.(*ConversationModel).stickyPromptAt -> 1-line sticky header click hit-test": [
   "2e935944ef304b15"
@@ -268,7 +271,8 @@
   "a4da03e3835e8da3"
  ],
  "render.glamourStyle -> inline `code` color uses palette[+0x0d0] (ANSI 3)": [
-  "5255a4048401e14d"
+  "5255a4048401e14d",
+  "1822be489bb36d69"
  ],
  "render.glamourStyleForScheme -> inline `code` check uses palette[+0x0d0] (ANSI 3)": [
   "a4da03e3835e8da3"

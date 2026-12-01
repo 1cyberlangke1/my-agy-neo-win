@@ -449,22 +449,57 @@ def _resolve_spinner_sites(data: bytes | bytearray, funcs: dict[str, tuple[int, 
     # 49f. renderPendingLight -> always theme path as Halloween
     rp = funcs["renderPendingLight"]
     calls = _calls_to(data, rp, funcs["themerenderRunningLight"][0])
-    if len(calls) != 1 or word(calls[0] - 0x28) & 0xFF00001F != 0xB4000009:
+    if len(calls) != 1:
+        raise RuntimeError(f"renderPendingLight: expected one themerender.RunningLight call, found {len(calls)}")
+    cbz_hits = [
+        o
+        for o in range(max(rp[0], calls[0] - 0x40), calls[0], 4)
+        if word(o) & 0xFF000000 == 0xB4000000
+        and (t := branch_target(word(o), o)) is not None
+        and calls[0] < t < rp[1]
+    ]
+    if len(cbz_hits) != 1:
         raise RuntimeError("renderPendingLight no longer tests its theme just before lighting with it")
-    merge = calls[0] - 0x24
+    cbz_off = cbz_hits[0]
+    merge = cbz_off + 4
+    itab_reg = word(cbz_off) & 0x1F
+    val_moves = [
+        (word(o) >> 16) & 0x1F
+        for o in range(merge, calls[0], 4)
+        if word(o) & 0xFFE0FFFF == 0xAA0003E5  # mov x5, x<val_reg>
+    ]
+    if len(val_moves) == 1:
+        val_reg = val_moves[0]
+    elif not val_moves and itab_reg == 4:
+        val_reg = 5
+    else:
+        raise RuntimeError(f"renderPendingLight: cannot derive theme value register (itab_reg=x{itab_reg}, val_moves={val_moves})")
 
     def gate(o: int) -> bytes:
         return (
-            encode_adrp_add(VM_BASE + o, theme_itab, 9)
-            + encode_adrp_add(VM_BASE + o + 8, theme_value, 12)
+            encode_adrp_add(VM_BASE + o, theme_itab, itab_reg)
+            + encode_adrp_add(VM_BASE + o + 8, theme_value, val_reg)
             + encode_b(VM_BASE + o + 16, VM_BASE + merge)
         )
+
+    def _is_stock_theme_gate(o: int) -> bool:
+        w0, w1, w2, w3, w4 = (word(o + 4 * i) for i in range(5))
+        if w0 & 0xFF000000 != 0xB4000000:
+            return False
+        sreg = w0 & 0x1F
+        if w1 & 0xFFC003E0 != (0x39400000 | (sreg << 5)):
+            return False
+        freg = w1 & 0x1F
+        if w2 & 0xFFF8001F != (0x36000000 | freg):
+            return False
+        if w3 & 0xFFC07FFF != (0xA9400000 | (val_reg << 10) | (sreg << 5) | itab_reg):
+            return False
+        return branch_target(w4, o + 16) == cbz_off
 
     gates = [
         o
         for o in range(rp[0], merge - 20, 4)
-        if (word(o) & 0xFF00001F == 0xB4000009 and word(o + 4) & 0xFFC003FF == 0x3940012C)
-        or bytes(data[o : o + 20]) == gate(o)
+        if _is_stock_theme_gate(o) or bytes(data[o : o + 20]) == gate(o)
     ]
     if len(gates) != 1:
         raise RuntimeError(f"renderPendingLight: expected one theme-settings test, found {len(gates)}")
@@ -478,19 +513,20 @@ def _resolve_spinner_sites(data: bytes | bytearray, funcs: dict[str, tuple[int, 
     # 49g. renderPendingLight band step 80ms -> 100ms
     movz_simple = lambda rd, imm: 0xD2800000 | (imm << 5) | rd
     steps = [
-        o + 4
+        (o + 4, word(o + 4) & 0x1F)
         for o in range(rp[0], rp[1] - 4, 4)
-        if word(o) == movz_simple(0, 40)
-        and word(o + 4) in (movz_simple(4, PENDING_LIGHT_STEP[0]), movz_simple(4, PENDING_LIGHT_STEP[1]))
+        if word(o) & 0xFFFFFFE0 == movz_simple(0, 40)
+        and (rd := word(o + 4) & 0x1F) != (word(o) & 0x1F)
+        and word(o + 4) in (movz_simple(rd, PENDING_LIGHT_STEP[0]), movz_simple(rd, PENDING_LIGHT_STEP[1]))
     ]
     if len(steps) != 2:
         raise RuntimeError(f"renderPendingLight: expected two medium-speed steps, found {len(steps)}")
-    for o, speed in zip(steps, ("`medium`", "the default")):
+    for (o, rd), speed in zip(steps, ("`medium`", "the default")):
         site(
             f"model.(*ConversationModel).renderPendingLight -> at {speed} speed the band moves a column per {PENDING_LIGHT_STEP[1]} ms",
             o,
-            pack(movz_simple(4, PENDING_LIGHT_STEP[0])),
-            pack(movz_simple(4, PENDING_LIGHT_STEP[1])),
+            pack(movz_simple(rd, PENDING_LIGHT_STEP[0])),
+            pack(movz_simple(rd, PENDING_LIGHT_STEP[1])),
         )
 
     # 49h. runningLightAt: base under the band walks 3 frames up to pendingLineView / pendingLineLayout
@@ -619,7 +655,7 @@ def _resolve_spinner_sites(data: bytes | bytearray, funcs: dict[str, tuple[int, 
     deco_rows = [c for c in _calls_to(data, pl, deco)]
     adds: list[tuple[int, int]] = []
     for c in deco_rows:
-        for o in range(c + 4, min(pl[1] - 20, c + 0xC0), 4):
+        for o in range(c + 4, pl[1] - 20, 4):
             w0 = word(o)
             if w0 & 0xFFFFFC1F != 0xF100001F:
                 continue
