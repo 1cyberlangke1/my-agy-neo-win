@@ -199,7 +199,7 @@ GROUP_SPECS: tuple[GroupSpec, ...] = (
             "setToolResultRoleToUser", "ccpaGenerate", "keepAlivePings", "keepAlivesBeforeRequest",
             "trimLastBlock", "halloweenInit", "lipglossColor", "RequestBackgroundColor", "osGetenv",
             "scheduleNextPingLocked", "mapdeleteFaststr", "keepAlivesPing", "keepAlivesStopLocked",
-            "BuildStatusLineData",
+            "BuildStatusLineData", "buildResponseFromAdminModelList",
         ),
         any_of=((("buildGatewayHTTPRequest",), ("StreamGenerateContentFromGateway", "GenerateContentFromGateway")),),
         needs=None,

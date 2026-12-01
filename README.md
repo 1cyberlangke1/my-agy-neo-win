@@ -24,15 +24,19 @@ up the terminal UI.
 - Routes local gateway sessions (`agy --settings '{"modelProvider":"gemini"}'`, `AGY_LOCAL_GATEWAY=on`,
   and VS Code `--hub`) through `modelapiccpa` via `AGY_LLM_GATEWAY_*`, keeping `sessionId` account
   affinity intact, listing `Gemini 4 Neon` (`Low`–`XHigh`), Carbon, Argon, and Hydrogen with native
-  effort gauges and `thinkingLevel`, and assigning background tiers (`flash_lite`, `flash`, `pro`)
-  to Hydrogen High, Neon XHigh, and Carbon High.
+  effort gauges and `thinkingLevel`, respecting rich `models.list` definitions in
+  `~/.gemini/config/config.json` (see [`gateway_models.example.json`](./gateway_models.example.json)
+  for mixing Gemini 4 with 5-tier Codex/Devin GPT-6.2 Astra & Sol), and assigning background tiers
+  (`flash_lite`, `flash`, `pro`) to Hydrogen High, Neon XHigh, and Carbon High.
 
 **Built-in prompt-cache keepalive and status line**
 - Activates `agy`'s native `modelapiccpa.(*keepAlives)` timer directly inside the Go binary for both
   Google OAuth and local gateway sessions—no external proxy or re-request wrapper script.
 - Fires an in-process `maxOutputTokens: 1` touch after `4m30s` of idle time with the full prompt
-  prefix preserved (bypassing stock `trimLastBlock`), skips subagent turns, and stops automatically
-  after `CACHE_MAX_TOUCHES` (default `4` in `agy-neo.conf`) or on an upstream cache miss.
+  prefix preserved (bypassing stock `trimLastBlock`), skips subagent turns and custom gateway
+  placeholder models (canceling any active Gemini timer and clearing stale telemetry via
+  `stopLocked`), and stops automatically after `CACHE_MAX_TOUCHES` (default `4` in `agy-neo.conf`)
+  or on an upstream cache miss.
 - Publishes live keepalive state, touch count, and refresh timestamps into `StatusLineData` JSON
   in-process, and triggers a `15s` idle tick so `statusline.sh` is a pure display consumer showing
   model, throughput, context usage, cache countdown, active Git worktree, and spend—deriving the
@@ -127,7 +131,7 @@ Requires macOS on Apple silicon, Python 3.12+, `jq`, and Xcode Command Line Tool
    Set `CPA_API_KEY` in `~/.gemini/agy-gateway.env`. Plain `agy` uses Google OAuth;
    `agy --settings '{"modelProvider":"gemini"}'` (or `AGY_LOCAL_GATEWAY=on`, or VS Code `--hub`)
    routes through the local gateway via `modelapiccpa`.
-6. Verify with `python3 patch_agy.py --status -v`: `~/.local/bin/agy` reports `patched` (`157`
+6. Verify with `python3 patch_agy.py --status -v`: `~/.local/bin/agy` reports `patched` (`160`
    sites across `19` groups) and `~/.gemini/bin/agy` reports `wrapper`.
 
 ## Upgrading to a new `agy` release
@@ -163,7 +167,7 @@ editing `agy_patch/`. Remove the previous `.orig` backup once the new release is
 | [`templates/v1.5.20/`](./templates/v1.5.20/README.md) | System-prompt overrides and stock SHA-256 digests for `agy v1.5.20`. |
 | [`hub-wrapper.sh`](./hub-wrapper.sh) | Installed at `~/.gemini/bin/agy`: exports `agy-neo.conf` keepalive and auto-compact policy and routes gateway/`--hub` sessions. |
 | [`agy-neo.conf`](./agy-neo.conf), [`statusline.sh`](./statusline.sh), [`title.sh`](./title.sh) | Policy file (`~/.gemini/antigravity-cli/agy-neo.conf`), zero-fork `<app_data_dir>`-aware status line (`CacheKeepalive` & `AUTO_COMPACT_WINDOW`), and OSC 2 terminal title script (`<glyph> <dir> ⋅ <title>`). |
-| [`skills/`](./skills/), [`hooks/`](./hooks/), [`mcp_config.example.json`](./mcp_config.example.json) | Antigravity-only multimodal skills (`visual-inspect`, `audio-inspect`), `PreToolUse` `audio-read-guard` hook + script synced on `--apply`, and sanitized `chrome-devtools-mcp` WebP screenshot reference config. |
+| [`skills/`](./skills/), [`hooks/`](./hooks/), [`mcp_config.example.json`](./mcp_config.example.json), [`gateway_models.example.json`](./gateway_models.example.json) | Antigravity-only multimodal skills (`visual-inspect`, `audio-inspect`), `PreToolUse` `audio-read-guard` hook + script synced on `--apply`, sanitized `chrome-devtools-mcp` WebP screenshot config, and multi-model Gateway `models.list` reference (Gemini 4 + 5-tier Codex/Devin GPT-6.2). |
 | [`consult_gemini_mcp.py`](./consult_gemini_mcp.py) | MCP server delegating queries to a shared `agy acp` process. |
 | [`assets/`](./assets) | Hero SVG rendered from the patch's own spinner frames and palette. |
 | [`diagnostics/`](./diagnostics) | Standalone upstream protocol and cache-TTL probes kept for reference. |

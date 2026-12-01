@@ -98,6 +98,7 @@ TARGET_SYMBOLS: dict[str, str] = {
     "scheduleNextPingLocked": "google3/third_party/jetski/language_server/modelapiccpa/modelapiccpa.(*keepAlives).scheduleNextPingLocked",
     "keepAlivesPing": "google3/third_party/jetski/language_server/modelapiccpa/modelapiccpa.(*keepAlives).ping",
     "keepAlivesStopLocked": "google3/third_party/jetski/language_server/modelapiccpa/modelapiccpa.(*keepAlives).stopLocked",
+    "buildResponseFromAdminModelList": "google3/third_party/jetski/gateway/gateway.buildResponseFromAdminModelList",
     "osGetenv": "os.Getenv",
     "mapdeleteFaststr": "runtime.mapdelete_faststr",
     "mapaccess2Faststr": "runtime.mapaccess2_faststr",

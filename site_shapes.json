@@ -158,8 +158,14 @@
  "modelapiccpa.(*Client).Generate -> route nil featureProviderResolver through keepAlivePings": [
   "8a3d27cb723de7a9"
  ],
+ "modelapiccpa.(*keepAlives).beforeRequest -> jump to custom-gateway model keepalive guard": [
+  "28e1ce8150337118"
+ ],
  "modelapiccpa.(*keepAlives).beforeRequest -> skip keepalive on all subagents (parent_cascade_id set)": [
   "698b5cb1b7d44800"
+ ],
+ "modelapiccpa.(*keepAlives).beforeRequest -> skip keepalive on custom gateway placeholder models": [
+  "2bddd006d758d595"
  ],
  "modelapiccpa.(*keepAlives).beforeRequest -> skip trimLastBlock to preserve full prompt prefix": [
   "c9ecc984c52e940d"
@@ -180,6 +186,9 @@
   "7db5b4a2d055855e"
  ],
  "modelapiccpa.(*keepAlives).stopLocked -> clear keepalive telemetry on stop": [
+  "7db5b4a2d055855e"
+ ],
+ "modelapiccpa.(*keepAlives).stopLocked -> clear stale keepalive telemetry on miss exit": [
   "7db5b4a2d055855e"
  ],
  "modelapiccpa.keepAlivePings -> read AGY_CACHE_MAX_TOUCHES (default 4, 0 disables)": [
