@@ -303,6 +303,11 @@ SEG_TXT+=("$MODE_GLYPH")
 local MODEL_PROBE="${MODEL_ID:l} ${MODEL_DISPLAY:l}"
 local MODEL_ABBR=""
 case "$MODEL_PROBE" in
+  # 上游 0f78ecf: 自定义网关的多模型显示名(GPT/Devin 5 档)也给出短缩写
+  *devin*6?2*astra*) MODEL_ABBR="dv:6.2-astra" ;;
+  *devin*6?2*sol*)   MODEL_ABBR="dv:6.2-sol" ;;
+  *6?2*astra*)       MODEL_ABBR="6.2-astra" ;;
+  *6?2*sol*)         MODEL_ABBR="6.2-sol" ;;
   *neon*)     MODEL_ABBR="Ne" ;;
   *carbon*)   MODEL_ABBR="C" ;;
   *argon*)    MODEL_ABBR="Ar" ;;
