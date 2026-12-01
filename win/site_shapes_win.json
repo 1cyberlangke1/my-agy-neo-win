@@ -2,6 +2,15 @@
  "activity_stamp_every_busy_state": [
   "86b05b288f71ac65"
  ],
+ "auto_compact_default_512k": [
+  "2a50c26a4b1fa587"
+ ],
+ "auto_compact_default_512k_leaf": [
+  "0ac130360db28fb2"
+ ],
+ "auto_update_disable": [
+  "9b909c68f8d0c006"
+ ],
  "canMerge_thought_never_joins_toolgroup": [
   "99045c147c49dc7d"
  ],

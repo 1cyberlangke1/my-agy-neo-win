@@ -571,6 +571,18 @@
       "note": "#7b config.applyFeatureProviderCheckpointOverrideConfig -> MergeConfigsDedup 之前把 expCp.MaxTokenLimit(+0xc) 清零, 实验默认值不能把 512K/900K 改回 256K(上游 24B: cbz x0; str wzr,[x0,#0xc]; 4xNOP 的 x64 等价)"
     },
     {
+      "id": "auto_compact_default_512k",
+      "strategy": "auto_compact_default",
+      "domain": "context-window",
+      "note": "#7e(上游 999468f) store.AutoCompactOverrideSpec -> AGY_CLI_AUTO_COMPACT_OVERRIDE 未设时默认「512K」; x64 用本函数 INT3 填充里的纯叶子(不调用 Go 函数, 栈图不变)"
+    },
+    {
+      "id": "auto_update_disable",
+      "strategy": "auto_update_disable",
+      "domain": "auto-update",
+      "note": "auto-update(上游 999468f) updater.triggerUpdateShared -> force 判断处直接跳到 disabled 出口, 后台静默更新永久关闭; 手动 `agy update`(runUpdateShared) 不受影响"
+    },
+    {
       "id": "keepalive_telemetry",
       "strategy": "keepalive_telemetry",
       "domain": "cache-keepalive",

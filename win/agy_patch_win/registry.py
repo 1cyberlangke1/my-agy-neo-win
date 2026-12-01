@@ -23,7 +23,7 @@ from .base import (
     unreviewed_shapes,
     verify_anchor,
 )
-from .cortex import _resolve_site7b
+from .cortex import _resolve_site7b, _resolve_auto_compact_default, _resolve_auto_update_disable
 from .palette import _resolve_site34
 from .tui_styles import _resolve_mark_redirect, _resolve_site21, _resolve_site58, _resolve_site_palette, _resolve_site26, _resolve_site22, _resolve_site16, _resolve_site14, _resolve_site17, _resolve_site24
 from .thoughts import _resolve_site53, _resolve_site54
@@ -147,6 +147,10 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_keepalive_gateway_models(data, funcs))
         elif strategy == "site7b_cave":
             resolved.extend(_resolve_site7b(data, funcs))
+        elif strategy == "auto_compact_default":
+            resolved.extend(_resolve_auto_compact_default(data, funcs))
+        elif strategy == "auto_update_disable":
+            resolved.extend(_resolve_auto_update_disable(data, funcs))
         elif strategy == "site22_chevron":
             resolved.extend(_resolve_site22(data, funcs))
         elif strategy == "site16_chevron_faint":

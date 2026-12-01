@@ -117,3 +117,205 @@ def _resolve_site7b(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
           "note": "#7b config.applyFeatureProviderCheckpointOverrideConfig -> 合并前清零 CheckpointConfig.MaxTokenLimit, 实验默认值不能把 512K/900K 改回 256K"},
          anchor_fo, redirect),
     ]
+
+
+# ───────────────────────── 上游 999468f 新增两个语义域 ─────────────────────────
+
+_DEFAULT_COMPACT_SPEC = b"512K"
+_KA512_LEAF_LEN = 17          # 叶子总长(填满 trim 调用后的 INT3 填充区, 末尾留 1B)
+_KA512_LEAF_EXIT = b"\xc9\xc3"      # 叶子自己收尾: leave; ret(不能跳回被改掉的 leave;ret, 会自环)
+_KA512_LEAF_RET_JMP = b"\xeb\x07"   # 站点: 原 leave;ret(c9 c3) -> jmp short 到 ret_fo+9(叶子)
+
+
+def _calls_to_fo(data: bytes, lo: int, hi: int, target_fo: int) -> list[int]:
+    """在一段文件偏移区间里找 `call rel32` 且目标文件偏移 == target_fo。
+
+    input=字节 + 区间 + 目标; output=[call 指令的 fo]; 预期=只认 E8 rel32。
+    说明: .text 内 fo 与 rva 差一个常量, 所以 rel32 在 fo 空间可直接相加。
+    """
+    out: list[int] = []
+    for k in range(lo, max(lo, hi - 5)):
+        if data[k] != 0xE8:
+            continue
+        rel = struct.unpack_from("<i", data, k + 1)[0]
+        if k + 5 + rel == target_fo:
+            out.append(k)
+    return out
+
+
+def _lea_target_va(data: bytes, secs, insn_fo: int) -> int:
+    """解 `lea reg,[rip+disp32]`(7 字节) 的目标 VA。input=指令 fo; output=绝对 VA。"""
+    IB = 0x140000000
+    disp = struct.unpack_from("<i", data, insn_fo + 3)[0]
+    return IB + pe_backend.file_off_to_rva(secs, insn_fo) + 7 + disp
+
+
+def _lea_to_string(data: bytes, secs, lo: int, hi: int, needle: bytes) -> int:
+    """在 [lo,hi) 里找 `lea reg,[rip+disp32]` 且目标字符串以 needle 开头。
+
+    input=字节+段表+区间+前缀; output=唯一命中的 lea 指令 fo; 预期=0 或 1 处(由调用方判定)。
+    """
+    IB = 0x140000000
+    out: list[int] = []
+    for k in range(lo, max(lo, hi - 7)):
+        if bytes(data[k : k + 3]) != b"\x48\x8d\x05":
+            continue
+        fo = pe_backend.rva_to_file_off(secs, _lea_target_va(data, secs, k) - IB)
+        if fo is not None and bytes(data[fo : fo + len(needle)]) == needle:
+            out.append(k)
+    return out
+
+
+def _default_compact_spec_va(data: bytes, secs, funcs: dict[str, tuple[int, int]]) -> int:
+    """从 store.(*Store).AutoCompactWindow 的 `lea rax,[rip+s]; mov ebx,4` 反推 "512K" 的 VA。
+
+    input=字节+段表+符号; output="512K" 的绝对 VA; 预期=恰好 1 个候选(不写死 .rdata 偏移)。
+    """
+    IB = 0x140000000
+    extra = pe_backend.locate_symbols_pe(data, {"store.(*Store).AutoCompactWindow"})
+    if "store.(*Store).AutoCompactWindow" not in extra:
+        raise PatchError("[#7e] 缺少符号 store.(*Store).AutoCompactWindow, 无法反推 \"512K\" 地址")
+    lo, hi = extra["store.(*Store).AutoCompactWindow"]
+    found: set[int] = set()
+    for k in range(lo, hi - 12):
+        if bytes(data[k : k + 3]) != b"\x48\x8d\x05":
+            continue
+        if bytes(data[k + 7 : k + 12]) != b"\xbb\x04\x00\x00\x00":   # mov ebx,4
+            continue
+        va = _lea_target_va(data, secs, k)
+        fo = pe_backend.rva_to_file_off(secs, va - IB)
+        if fo is not None and bytes(data[fo : fo + 4]) == _DEFAULT_COMPACT_SPEC:
+            found.add(va)
+    if len(found) != 1:
+        raise PatchError(f"[#7e] AutoCompactWindow 里 \"512K\" 候选 {len(found)} 个(期望1)")
+    return found.pop()
+
+
+def _resolve_auto_compact_default(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """#7e(上游 999468f): store.AutoCompactOverrideSpec 在 AGY_CLI_AUTO_COMPACT_OVERRIDE 未设时默认 "512K"。
+
+    input=PE 字节 + 符号表; output=[(叶子站点, fo, 字节), (跳转站点, fo, 字节)]; 预期=幂等, 结构不符报错。
+
+    上游 macOS 做法: 把函数尾部 `ret` 改成跳到 __TEXT 里的叶子, 叶子 cbnz 判长度, 长度为 0 则
+    返回 "512K"。x64 侧对应实现:
+      stock:  call os.Getenv ; call strings.TrimSpace ; leave ; ret ; (INT3 填充 18B)
+      patched: call os.Getenv ; call strings.TrimSpace ; jmp short +7 -> 叶子 ; leave ; ret
+      叶子(17B, 落在本函数自己的 INT3 填充里): test rbx,rbx / jnz 跳过 / lea rax,"512K" / push 4;pop rbx / jmp 回
+    为什么放函数自己的填充而不是 .agi49h: 叶子不调用任何 Go 函数(纯叶子), 且 rsp 仍在原帧内,
+    即便被 GC 抢占, PC 归属仍是 AutoCompactOverrideSpec -> 栈图一致, 不会触发 "unknown pc"。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    IB = 0x140000000
+    sym = next((k for k in ("autoCompactOverrideSpec", "store.AutoCompactOverrideSpec") if k in funcs), None)
+    if sym is None:
+        raise PatchError("[#7e] 缺少符号 autoCompactOverrideSpec(TARGET_SYMBOLS)")
+    extra = pe_backend.locate_symbols_pe(data, {"os.Getenv", "strings.TrimSpace"})
+    for need in ("os.Getenv", "strings.TrimSpace"):
+        if need not in extra:
+            raise PatchError(f"[#7e] 缺少符号 {need}")
+    k512_va = _default_compact_spec_va(data, secs, funcs)
+
+    f0, f1 = funcs[sym]
+    ge = _calls_to_fo(data, f0, f1, extra["os.Getenv"][0])
+    if len(ge) != 1:
+        raise PatchError(f"[#7e] AutoCompactOverrideSpec 里 os.Getenv 调用 {len(ge)} 处(期望1)")
+    ge = ge[0]
+    if _lea_to_string(data, secs, ge - 32, ge, b"AGY_CLI_AUTO_COMPACT_OVERRIDE") == []:
+        raise PatchError("[#7e] os.Getenv 前找不到 AGY_CLI_AUTO_COMPACT_OVERRIDE 的 lea")
+
+    tc = _calls_to_fo(data, ge + 5, min(f1, ge + 0x20), extra["strings.TrimSpace"][0])
+    if len(tc) != 1:
+        raise PatchError(f"[#7e] Getenv 后 strings.TrimSpace 调用 {len(tc)} 处(期望1)")
+    ret_fo = tc[0] + 5
+    cur = bytes(data[ret_fo : ret_fo + 2])
+    if cur not in (b"\xc9\xc3", _KA512_LEAF_RET_JMP):
+        raise PatchError(f"[#7e] TrimSpace 后不是 leave;ret: {cur.hex()}")
+
+    leaf_fo = ret_fo + 9                      # 跳过 morestack 桩(call 5B + jmp 2B)
+    if leaf_fo + _KA512_LEAF_LEN > f1:
+        raise PatchError(f"[#7e] 函数尾填充不足: 需要 {_KA512_LEAF_LEN}B, 到函数尾只剩 {f1-leaf_fo}B")
+    leaf_rva = pe_backend.file_off_to_rva(secs, leaf_fo)
+    disp = k512_va - (IB + leaf_rva + 0x0C)   # lea 结束于叶子 +0x0C
+    leaf = (
+        b"\x48\x85\xdb"                       # test rbx,rbx   (len == 0 ?)
+        + b"\x75\x0a"                          # jnz +0x0a -> 叶子 +0x0F(jmp 回)
+        + b"\x48\x8d\x05" + struct.pack("<i", disp)   # lea rax,["512K"]
+        + b"\x6a\x04"                          # push 4
+        + b"\x5b"                               # pop rbx
+        + _KA512_LEAF_EXIT                       # leave; ret(叶子自收尾, 原 leave;ret 已被本跳转占用)
+    )
+    if len(leaf) != _KA512_LEAF_LEN:
+        raise PatchError(f"[#7e] 叶子长度 {len(leaf)} != {_KA512_LEAF_LEN}")
+    cur_leaf = bytes(data[leaf_fo : leaf_fo + _KA512_LEAF_LEN])
+    if cur_leaf != b"\xcc" * _KA512_LEAF_LEN and cur_leaf != leaf:
+        raise PatchError(f"[#7e] 函数尾填充已被占用@{hex(leaf_fo)}: {cur_leaf[:8].hex()}")
+
+    return [
+        ({"id": "auto_compact_default_512k_leaf", "domain": "context-window",
+          "note": "#7e leaf: TrimSpace 后长度 0 -> 返回 \"512K\"(不调用任何 Go 函数, PC 归属仍在 AutoCompactOverrideSpec)"},
+         leaf_fo, leaf),
+        ({"id": "auto_compact_default_512k", "domain": "context-window",
+          "note": "#7e store.AutoCompactOverrideSpec -> AGY_CLI_AUTO_COMPACT_OVERRIDE 未设时默认 512K(上游 999468f)"},
+         ret_fo, _KA512_LEAF_RET_JMP),
+    ]
+
+
+def _resolve_auto_update_disable(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """auto-update(上游 999468f): updater.triggerUpdateShared 一律走 disabled 出口, 后台静默更新永久关闭。
+
+    input=PE 字节 + 符号表; output=[(站点, fo, 跳转字节)]; 预期=幂等, 结构不符报错。
+
+    stock:  test al,al ; je <env_check> ; xor edx,edx ; jmp <update> ; <env_check>: lea rax,"AGY_CLI_DISABLE_AUTO_UPDATE"
+    patched: jmp <disabled_exit> ; nop*3
+    语义与上游一致: 上游把 ARM64 的 `tbz w0,#0,env_check`(=force 判断) 直接换成 `b disabled_exit`,
+    即 force 与 !force 两条路都进 disabled 出口; 手动 `agy update` 走 runUpdateShared 不受影响。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    IB = 0x140000000
+    sym = next((k for k in ("triggerUpdateShared", "updater.triggerUpdateShared") if k in funcs), None)
+    if sym is None:
+        raise PatchError("[#upd] 缺少符号 triggerUpdateShared(TARGET_SYMBOLS)")
+    extra = pe_backend.locate_symbols_pe(data, {"os.Getenv"})
+    if "os.Getenv" not in extra:
+        raise PatchError("[#upd] 缺少符号 os.Getenv")
+    env_name = b"AGY_CLI_DISABLE_AUTO_UPDATE"
+
+    f0, f1 = funcs[sym]
+    ge = _calls_to_fo(data, f0, f1, extra["os.Getenv"][0])
+    if len(ge) != 1:
+        raise PatchError(f"[#upd] triggerUpdateShared 里 os.Getenv 调用 {len(ge)} 处(期望1)")
+    ge = ge[0]
+    leas = _lea_to_string(data, secs, ge - 32, ge, env_name)
+    if len(leas) != 1:
+        raise PatchError(f"[#upd] os.Getenv 前 AGY_CLI_DISABLE_AUTO_UPDATE 的 lea {len(leas)} 处(期望1)")
+    lea_fo = leas[0]
+
+    # env=="true" 时跳去的 disabled 出口: Getenv 之后窗口内的 jne rel32
+    exits = []
+    for k in range(ge + 4, min(f1, ge + 0x40) - 6):
+        if bytes(data[k : k + 2]) != b"\x0f\x85":
+            continue
+        tgt = k + 6 + struct.unpack_from("<i", data, k + 2)[0]
+        if ge + 0x40 < tgt < f1:
+            exits.append(tgt)
+    if len(exits) != 1:
+        raise PatchError(f"[#upd] disabled 出口 {len(exits)} 处(期望1)")
+    disabled_fo = exits[0]
+
+    # force 判断紧贴在 env_check 的 lea 之前 8 字节: `test al,al ; je lea ; xor edx,edx ; jmp` -> jmp rel32 + 3 nop
+    patch_off = lea_fo - 8
+    cur = bytes(data[patch_off : patch_off + 8])
+    patched = x64codec.jmp_rel32(IB + pe_backend.file_off_to_rva(secs, patch_off), IB + pe_backend.file_off_to_rva(secs, disabled_fo))
+    if bytes(cur[:5]) == patched:
+        return [
+            ({"id": "auto_update_disable", "domain": "auto-update",
+              "note": "auto-update: triggerUpdateShared -> 一律走 disabled 出口(上游 999468f)"},
+             patch_off, cur),
+        ]
+    if cur[:2] != b"\x84\xc0" or cur[2] != 0x74 or patch_off + 4 + struct.unpack_from("<b", data, patch_off + 3)[0] != lea_fo:
+        raise PatchError(f"[#upd] force 判断形态不符@{hex(patch_off)}: {cur.hex()}")
+    return [
+        ({"id": "auto_update_disable", "domain": "auto-update",
+          "note": "auto-update: triggerUpdateShared -> 一律走 disabled 出口(后台静默更新关闭, 手动 agy update 不受影响; 上游 999468f)"},
+         patch_off, patched + b"\x90\x90\x90"),
+    ]
