@@ -36,7 +36,7 @@ from typing import NamedTuple
 import prompt_templates
 
 HOME = Path.home()
-DEFAULT_BINARY = HOME / ".local/bin/agy"
+DEFAULT_BINARY = HOME / ".local/bin/agy-bin"
 REPO = Path(__file__).resolve().parent
 STOCK_OUT = REPO / "templates"                  # templates/v<version>/stock/: what Google ships
 PATCHED_OUT = REPO / ".cache/system-prompt"     # regenerated on demand; never a source of truth

@@ -7,13 +7,15 @@ import pathlib
 
 HOME = pathlib.Path.home()
 REPO = pathlib.Path(__file__).resolve().parent.parent
-GEMINI_WRAPPER_TARGET = HOME / ".gemini/bin/agy"
-DEFAULT_BINARIES: tuple[pathlib.Path, ...] = (HOME / ".local/bin/agy", GEMINI_WRAPPER_TARGET)
+AGY_BINARY_TARGET = HOME / ".local/bin/agy-bin"
+WRAPPER_TARGET = HOME / ".local/bin/agy"
+GEMINI_WRAPPER_TARGET = WRAPPER_TARGET  # backward-compatible alias
+DEFAULT_BINARIES: tuple[pathlib.Path, ...] = (AGY_BINARY_TARGET, WRAPPER_TARGET)
 HUB_WRAPPER_SOURCE = REPO / "hub-wrapper.sh"
 
 
 def rendered_wrapper() -> bytes:
-    """hub-wrapper.sh bytes for installation at ~/.gemini/bin/agy."""
+    """hub-wrapper.sh bytes for installation at ~/.local/bin/agy."""
     return HUB_WRAPPER_SOURCE.read_bytes()
 
 

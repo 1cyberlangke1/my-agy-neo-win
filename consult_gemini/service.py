@@ -14,7 +14,7 @@ from typing import Callable
 from .acp_client import AcpClient, AcpError, TurnCollector, detect_soft_error
 from .usage_db import TurnUsage, get_max_gen_idx, read_turn_usage_since
 
-DEFAULT_AGY_BIN = os.environ.get("AGY_BIN", str(pathlib.Path.home() / ".gemini/bin/agy"))
+DEFAULT_AGY_BIN = os.environ.get("AGY_BIN", str(pathlib.Path.home() / ".local/bin/agy"))
 DEFAULT_GEMINI_DIR = pathlib.Path(os.environ.get("AGY_GEMINI_DIR", pathlib.Path.home() / ".gemini"))
 ACP_APP_DATA_SUBDIR = "antigravity-acp"
 # A consult asks Gemini 4 Carbon unless the caller asks for Flash, at high effort unless it

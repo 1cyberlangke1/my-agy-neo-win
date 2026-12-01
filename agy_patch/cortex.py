@@ -14,9 +14,13 @@ from .asm import (
     _recoverable,
     _sp_slot,
     branch_target,
+    encode_adr,
     encode_b,
     find_unique_anchor,
 )
+from .caves import AUTO_COMPACT_LEAF_ROOM, _auto_compact_leaf_base
+
+DEFAULT_AUTO_COMPACT_SPEC = b"512K"
 
 
 def _resolve_context_window_sites(
@@ -69,6 +73,37 @@ def _resolve_context_window_sites(
     )
     s7d_va = VM_BASE + s7d_off
 
+    # 7e. store.AutoCompactOverrideSpec -> default to "512K" when AGY_CLI_AUTO_COMPACT_OVERRIDE is unset
+    word = lambda o: struct.unpack_from("<I", data, o)[0]
+    ac_bounds = funcs["autoCompactOverrideSpec"]
+    trim_calls = _calls_to(data, ac_bounds, funcs["stringsTrimSpace"][0])
+    getenv_calls = _calls_to(data, ac_bounds, funcs["osGetenv"][0])
+    if len(trim_calls) != 1 or len(getenv_calls) != 1 or trim_calls[0] != getenv_calls[0] + 4:
+        raise RuntimeError(
+            f"AutoCompactOverrideSpec: expected adjacent os.Getenv + strings.TrimSpace calls, found {len(getenv_calls)}/{len(trim_calls)}"
+        )
+    leaf_off = _auto_compact_leaf_base(data)
+    leaf_va = VM_BASE + leaf_off
+    leaf_bytes = (
+        struct.pack("<I", 0xB5000061)  # cbnz x1, +0x0c (ret)
+        + encode_adr(leaf_va + 4, leaf_va + 16, 0)  # adr x0, +0x0c ("512K")
+        + struct.pack("<I", 0xD2800001 | (len(DEFAULT_AUTO_COMPACT_SPEC) << 5))  # mov x1, #4
+        + struct.pack("<I", 0xD65F03C0)  # ret
+        + DEFAULT_AUTO_COMPACT_SPEC
+    )
+    if len(leaf_bytes) > AUTO_COMPACT_LEAF_ROOM:
+        raise RuntimeError(f"AutoCompactOverrideSpec leaf ({len(leaf_bytes)}B) exceeds {AUTO_COMPACT_LEAF_ROOM}B")
+    ret_hits = [
+        o
+        for o in range(trim_calls[0] + 4, ac_bounds[1], 4)
+        if word(o) == 0xD65F03C0 or bytes(data[o : o + 4]) == encode_b(VM_BASE + o, leaf_va)
+    ]
+    if len(ret_hits) != 1:
+        raise RuntimeError(f"AutoCompactOverrideSpec: expected 1 epilogue ret after TrimSpace, found {len(ret_hits)}")
+    s7e_off = ret_hits[0]
+    s7e_va = VM_BASE + s7e_off
+    s7e_patched = encode_b(s7e_va, leaf_va)
+
     return (
         PatchSite(
             domain="context-window",
@@ -101,6 +136,72 @@ def _resolve_context_window_sites(
             offset=s7d_off,
             original=bytes.fromhex("c0000054"),
             patched=bytes.fromhex("60000054"),
+        ),
+        PatchSite(
+            domain="context-window",
+            name='store.AutoCompactOverrideSpec -> default to "512K" when AGY_CLI_AUTO_COMPACT_OVERRIDE is unset',
+            va=s7e_va,
+            offset=s7e_off,
+            original=bytes.fromhex("c0035fd6"),
+            patched=s7e_patched,
+        ),
+        PatchSite(
+            domain="context-window",
+            name='__TEXT fill -> AutoCompactOverrideSpec leaf: return "512K" when env override is unset',
+            va=leaf_va,
+            offset=leaf_off,
+            original=bytes(len(leaf_bytes)),
+            patched=leaf_bytes,
+        ),
+    )
+
+
+def _resolve_auto_update_sites(
+    data: bytes | bytearray, funcs: dict[str, tuple[int, int]]
+) -> tuple[PatchSite, ...]:
+    """Disable silent background auto-updates inside the binary while leaving explicit `agy update` intact.
+
+    `main.handleUpdateCommand` (`agy update`) calls `updater.runUpdateShared` directly; background
+    auto-updates enter `updater.triggerUpdateShared` with `force=false` (w0=0), where upstream checks
+    `os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE") == "true"` and jumps to its disabled exit. Branching
+    unconditionally to that disabled exit at the `!force` entry prevents background updates from
+    silently overwriting the patched binary without requiring any shell env var.
+    """
+    word = lambda o: struct.unpack_from("<I", data, o)[0]
+    tu_start, tu_end = funcs["triggerUpdateShared"]
+    calls = _calls_to(data, (tu_start, tu_end), funcs["osGetenv"][0])
+    if len(calls) != 1:
+        raise RuntimeError(f"updater.triggerUpdateShared: expected 1 os.Getenv call, found {len(calls)}")
+    ge_call = calls[0]
+    patch_off = ge_call - 12
+    env_name = b"AGY_CLI_DISABLE_AUTO_UPDATE"
+    if word(ge_call - 4) != (0xD2800001 | (len(env_name) << 5)):  # mov x1, #27
+        raise RuntimeError("updater.triggerUpdateShared: expected `mov x1, #27` before os.Getenv")
+    if (word(patch_off - 12) & 0xFFF8001F) != 0x36000000 or branch_target(word(patch_off - 12), patch_off - 12) != patch_off:
+        raise RuntimeError("updater.triggerUpdateShared: expected `tbz w0, #0, env_check` before AGY_CLI_DISABLE_AUTO_UPDATE")
+    exits = [
+        branch_target(word(o), o)
+        for o in range(ge_call + 4, min(tu_end, ge_call + 0x40), 4)
+        if (word(o) & 0xFFF80000) == 0x37000000
+        and (t := branch_target(word(o), o)) is not None
+        and ge_call + 0x40 < t < tu_end
+    ]
+    if len(exits) != 1:
+        raise RuntimeError(f"updater.triggerUpdateShared: expected 1 disabled-exit tbnz after os.Getenv, found {len(exits)}")
+    disabled_exit = exits[0]
+    patched = encode_b(VM_BASE + patch_off, VM_BASE + disabled_exit)
+    if bytes(data[patch_off : patch_off + 4]) != patched:
+        va = _adrp_add_at(data, patch_off, 0)
+        if va is None or bytes(data[va - VM_BASE : va - VM_BASE + len(env_name)]) != env_name:
+            raise RuntimeError("updater.triggerUpdateShared: os.Getenv argument is no longer AGY_CLI_DISABLE_AUTO_UPDATE")
+    return (
+        PatchSite(
+            domain="auto-update",
+            name="updater.triggerUpdateShared -> disable silent background auto-updates (keep manual `agy update`)",
+            va=VM_BASE + patch_off,
+            offset=patch_off,
+            original=_recoverable(data, patch_off, patched),
+            patched=patched,
         ),
     )
 

@@ -160,7 +160,7 @@ def main() -> int:
     ap.add_argument("name", nargs="?", help="System prompt template to print, e.g. identity.tmpl")
     ap.add_argument("--dump", type=pathlib.Path, metavar="DIR", help="Write every embedded template under DIR")
     ap.add_argument("--digest", action="store_true", help="Print the template's stock_sha256 for prompt_overrides.json")
-    ap.add_argument("--binary", type=pathlib.Path, default=pathlib.Path.home() / ".local/bin/agy")
+    ap.add_argument("--binary", type=pathlib.Path, default=pathlib.Path.home() / ".local/bin/agy-bin")
     args = ap.parse_args()
     data = args.binary.read_bytes()
     if args.dump:

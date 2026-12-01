@@ -14,6 +14,7 @@ import subprocess
 
 from .asm import PatchSite, _text_section
 from .paths import (
+    AGY_BINARY_TARGET,
     AGY_NEO_CONF_SOURCE,
     AGY_NEO_CONF_TARGET,
     DEFAULT_BINARIES,
@@ -32,6 +33,7 @@ from .paths import (
     STATUSLINE_TARGET,
     TITLE_SOURCE,
     TITLE_TARGET,
+    WRAPPER_TARGET,
     _load_meta_cache,
     _save_meta_cache,
     rendered_wrapper,
@@ -203,16 +205,35 @@ def codesign_adhoc(path: pathlib.Path) -> None:
     subprocess.run(["codesign", "-f", "-s", "-", str(path)], check=True)
 
 
+def _migrate_standard_binary() -> None:
+    """If ~/.local/bin/agy is a stock/patched Mach-O binary (fresh install or curl reinstall), move it to ~/.local/bin/agy-bin."""
+    if not WRAPPER_TARGET.exists():
+        return
+    with WRAPPER_TARGET.open("rb") as f:
+        if f.read(2) == b"#!":
+            return
+    # Move any matching agy.v*.orig backup alongside the binary.
+    ver = detect_binary_version(WRAPPER_TARGET)
+    old_bak = WRAPPER_TARGET.with_suffix(f".v{ver}.orig") if ver != "unknown" else WRAPPER_TARGET.with_suffix(".orig")
+    new_bak = AGY_BINARY_TARGET.with_suffix(f".v{ver}.orig") if ver != "unknown" else AGY_BINARY_TARGET.with_suffix(".orig")
+    if old_bak.exists() and not new_bak.exists():
+        old_bak.replace(new_bak)
+        print(f"[move] Migrated backup {old_bak} -> {new_bak}")
+    WRAPPER_TARGET.replace(AGY_BINARY_TARGET)
+    print(f"[move] Migrated binary {WRAPPER_TARGET} -> {AGY_BINARY_TARGET}")
+
+
 def apply_patch(path: pathlib.Path) -> None:
-    if path == GEMINI_WRAPPER_TARGET and HUB_WRAPPER_SOURCE.exists():
+    if path == WRAPPER_TARGET and HUB_WRAPPER_SOURCE.exists():
+        if not AGY_BINARY_TARGET.exists():
+            raise RuntimeError(f"Refusing to install wrapper at {path}: target binary {AGY_BINARY_TARGET} is missing")
         state, _ = inspect_binary(path)
         if state != "wrapper" or path.read_bytes() != rendered_wrapper():
-            path.write_bytes(rendered_wrapper())
-            path.chmod(0o755)
-            sidecar = path.parent / "agy.version.json"
-            if sidecar.exists():
-                sidecar.unlink()
-            print(f"[wrap] Installed hub wrapper {HUB_WRAPPER_SOURCE} -> {path} (repo {REPO})")
+            tmp = path.with_name(f".{path.name}.tmp")
+            tmp.write_bytes(rendered_wrapper())
+            tmp.chmod(0o755)
+            tmp.replace(path)
+            print(f"[wrap] Installed wrapper {HUB_WRAPPER_SOURCE} -> {path} (exec -> {AGY_BINARY_TARGET})")
             return
 
     backup = backup_path_for(path) if path.exists() else None
@@ -505,12 +526,14 @@ def main(description: str | None = None) -> int:
         "--binary",
         type=pathlib.Path,
         action="append",
-        help="Target specific agy binary path(s) (defaults to ~/.local/bin/agy and ~/.gemini/bin/agy)",
+        help="Target specific agy binary path(s) (defaults to ~/.local/bin/agy-bin and ~/.local/bin/agy wrapper)",
     )
     args = parser.parse_args()
     binaries = args.binary or list(DEFAULT_BINARIES)
 
     if args.apply:
+        if args.binary is None:
+            _migrate_standard_binary()
         for path in binaries:
             apply_patch(path)
         for src, dst in ((STATUSLINE_SOURCE, STATUSLINE_TARGET), (TITLE_SOURCE, TITLE_TARGET)):

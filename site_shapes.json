@@ -500,6 +500,9 @@
  "store.(*textDrip).flush -> skip the verbose log; empty answer: hand over the thinking step": [
   "b67db4379fb82814"
  ],
+ "store.AutoCompactOverrideSpec -> default to \"512K\" when AGY_CLI_AUTO_COMPACT_OVERRIDE is unset": [
+  "7db5b4a2d055855e"
+ ],
  "store.BuildStatusLineData -> populate StatusLineData.CacheKeepalive from in-process telemetry": [
   "7db5b4a2d055855e"
  ],
@@ -536,6 +539,9 @@
  ],
  "types.init -> terminal palette[+0x040] (User prompt) nil (Primary Fg)": [
   "8b4cd2851f0fad67"
+ ],
+ "updater.triggerUpdateShared -> disable silent background auto-updates (keep manual `agy update`)": [
+  "1bb879aced3a321b"
  ],
  "utils.GetCheckpointConfig -> remove 256K (0x3e800) ceiling": [
   "0f92087bef940644"

@@ -1,10 +1,12 @@
 # agy-neo
 
 Binary patcher and local harness for Google's Antigravity CLI (`agy v1.5.21`, macOS Apple silicon).
-It patches `~/.local/bin/agy` from a verified stock backup to remove Cortex's 256K/64K context
-clamps, enable and unify `agy`'s built-in prompt-cache keepalive across OAuth and local gateways,
-unlock explicit subagent dropdown models, trim stock system-prompt bloat and reminders, and clean
-up the terminal UI.
+It keeps the real patched Mach-O binary at `~/.local/bin/agy-bin` (from a verified stock backup) and
+places a thin wrapper at `~/.local/bin/agy`—requiring zero shell aliases or `~/.zshenv` hacks—to
+default auto-compaction to `512K` across all models, disable silent background auto-updates inside
+the binary, remove Cortex's 256K/64K context clamps, enable and unify `agy`'s built-in prompt-cache
+keepalive across OAuth and local gateways, unlock explicit subagent dropdown models, trim stock
+system-prompt bloat and reminders, and clean up the terminal UI.
 
 <p align="center">
   <img src="./assets/hero.svg" width="698" alt="agy-neo terminal UI: folded thought summary, star-marked tool row, breathing Gemini star with running light, and compact status line">
@@ -12,11 +14,14 @@ up the terminal UI.
 
 ## What it changes
 
-**Context windows, subagent models, and gateway routing**
-- Configures `agy`'s native `AGY_CLI_AUTO_COMPACT_OVERRIDE` via `AUTO_COMPACT_WINDOW=512K` in
-  `agy-neo.conf` (exported by `hub-wrapper.sh` and parsed live by `statusline.sh`, accepting token
-  counts, `K`/`M` shorthand, or percentages across all models including Orchestrator), and removes
-  Cortex's remaining 256K checkpointer ceiling and 64K `USER_INPUT` step clamp (`#7a`–`#7d`).
+**Context windows, auto-update safety, subagent models, and gateway routing**
+- Defaults `store.AutoCompactOverrideSpec` to `"512K"` directly inside `~/.local/bin/agy-bin`
+  whenever `AGY_CLI_AUTO_COMPACT_OVERRIDE` is unset (`#7e`), still honoring live overrides via
+  `AUTO_COMPACT_WINDOW` in `agy-neo.conf` or explicit `AGY_CLI_AUTO_COMPACT_OVERRIDE=...`, and
+  removes Cortex's remaining 256K checkpointer ceiling and 64K `USER_INPUT` step clamp (`#7a`–`#7d`).
+- Disables silent background auto-updates directly inside `updater.triggerUpdateShared` (`auto-update`
+  group) while keeping manual `agy update` working natively (updating `~/.local/bin/agy-bin` in
+  place via `os.Executable()` without touching the `~/.local/bin/agy` wrapper).
 - Unlocks explicit dropdown model IDs (e.g. `Gemini 4 Neon (XHigh)` / `gemini-4-neon-xhigh`) for
   `invoke_subagent`, `agent.md`, and `run_workflow` under Google OAuth by bypassing the
   `"enable-subagent-dropdown-models"` gate in `cortex.(*CascadeManager).populatePlatformModels`
@@ -87,8 +92,8 @@ up the terminal UI.
 
 ## Safety model
 
-- **Clean backup rebuilds.** Every `--apply` starts from `~/.local/bin/agy.v1.5.21.orig` and
-  re-signs the binary; `--revert` restores the unpatched binary.
+- **Clean backup rebuilds.** Every `--apply` starts from `~/.local/bin/agy-bin.v1.5.21.orig` and
+  re-signs `~/.local/bin/agy-bin`; `--revert` restores the unpatched binary.
 - **Per-group symbol and anchor resolution.** Patch sites resolve from Go's `__lrodata_gopcln`
   symbol table with per-group symbol isolation (`agy_patch/registry.py`), surrounding instruction
   patterns, and dynamic stack/struct offsets rather than fixed addresses.
@@ -97,47 +102,43 @@ up the terminal UI.
   with `--accept-shapes`.
 - **Valid Go stack maps.** Patched code never introduces function calls at unmapped PCs.
 - **Loopback rehearsal.** `probe_agy.py rehearse` exercises wire requests and PTY screens on
-  isolated copies before touching `~/.local/bin/agy`.
+  isolated copies before touching `~/.local/bin/agy-bin`.
 
 ## Setup (`agy v1.5.21`)
 
 Requires macOS on Apple silicon, Python 3.12+, `jq`, and Xcode Command Line Tools (`codesign`).
 
-1. Place stock `agy v1.5.21` at `~/.local/bin/agy`.
-2. Apply the binary patch and install `~/.gemini/bin/agy` (`hub-wrapper.sh`), `statusline.sh`,
-   `title.sh`, `agy-neo.conf` (defaults to `AUTO_COMPACT_WINDOW=512K`), plus the `skills/` and
-   `audio-read-guard` hook in `~/.gemini/config/`:
+1. Place stock `agy v1.5.21` at `~/.local/bin/agy` (or `~/.local/bin/agy-bin`).
+2. Apply the binary patch—automatically migrating `~/.local/bin/agy` → `~/.local/bin/agy-bin`,
+   installing the unified wrapper (`hub-wrapper.sh`) at `~/.local/bin/agy`, and syncing
+   `statusline.sh`, `title.sh`, `agy-neo.conf`, plus the `skills/` and `audio-read-guard` hook in
+   `~/.gemini/config/` (no `~/.zshrc` alias or `~/.zshenv` exports required):
    ```sh
-   mkdir -p ~/.gemini/bin
    python3 patch_agy.py --apply
    ```
    To change the auto-compaction threshold later (no re-patch needed), edit `AUTO_COMPACT_WINDOW`
    in `~/.gemini/antigravity-cli/agy-neo.conf`, run `python3 patch_agy.py --status --set-window 800K`,
    or pass `AGY_CLI_AUTO_COMPACT_OVERRIDE=80% agy` for a single session.
-3. Add to `~/.zshrc` and open a new shell:
-   ```sh
-   export AGY_CLI_DISABLE_AUTO_UPDATE=true   # must be the exact string `true`
-   alias agy="$HOME/.gemini/bin/agy"         # loads agy-neo.conf and gateway routing
-   ```
-4. Enable the status line (and optional OSC 2 terminal title) in `~/.gemini/antigravity-cli/settings.json`:
+3. Enable the status line (and optional OSC 2 terminal title) in `~/.gemini/antigravity-cli/settings.json`:
    ```json
    "statusLine": {"type": "command", "command": "~/.gemini/antigravity-cli/statusline.sh", "enabled": true},
    "title": {"type": "command", "command": "~/.gemini/antigravity-cli/title.sh", "enabled": true}
    ```
-5. Optional local gateway (CLIProxyAPI on `127.0.0.1:5233`):
+4. Optional local gateway (CLIProxyAPI on `127.0.0.1:5233`):
    ```sh
    cp agy-gateway.env.example ~/.gemini/agy-gateway.env && chmod 600 ~/.gemini/agy-gateway.env
    ```
    Set `CPA_API_KEY` in `~/.gemini/agy-gateway.env`. Plain `agy` uses Google OAuth;
-   `agy --settings '{"modelProvider":"gemini"}'` (or `AGY_LOCAL_GATEWAY=on`, or VS Code `--hub`)
-   routes through the local gateway via `modelapiccpa`.
-6. Verify with `python3 patch_agy.py --status -v`: `~/.local/bin/agy` reports `patched` (`160`
-   sites across `19` groups) and `~/.gemini/bin/agy` reports `wrapper`.
+   `AGY_LOCAL_GATEWAY=on agy` or `agy --settings '{"modelProvider":"gemini"}'` routes through the
+   local gateway via `modelapiccpa` for every interactive and non-interactive caller (including
+   daemons and scripts).
+5. Verify with `python3 patch_agy.py --status -v`: `~/.local/bin/agy-bin` reports `patched` (`163`
+   sites across `20` groups) and `~/.local/bin/agy` reports `wrapper`.
 
 ## Upgrading to a new `agy` release
 
-Background auto-update stays disabled so upstream releases never overwrite the patched binary
-unseen. Rehearse a new release on copies first:
+Silent background auto-update is disabled inside `~/.local/bin/agy-bin` so upstream releases never
+overwrite the patched binary unseen. Rehearse a new release on copies first:
 
 ```sh
 python3 probe_agy.py rehearse
@@ -146,7 +147,7 @@ python3 probe_agy.py rehearse
 Once rehearsal passes (and any shifted site shapes or template changes are reviewed):
 
 ```sh
-env -u AGY_CLI_DISABLE_AUTO_UPDATE agy update
+agy update
 python3 patch_agy.py --apply
 python3 patch_agy.py --status -v
 ```
@@ -165,7 +166,7 @@ editing `agy_patch/`. Remove the previous `.orig` backup once the new release is
 | [`inspect_agy.py`](./inspect_agy.py) | Parses Go `pclntab` symbols, `BL` call targets, string literals, and TUI palette/style tables. |
 | [`capture_prompt.py`](./capture_prompt.py), [`prompt_templates.py`](./prompt_templates.py) | Captures rendered prompts and tool schemas; inspects and validates embedded `.tmpl` slots. |
 | [`templates/v1.5.21/`](./templates/v1.5.21/README.md) | System-prompt overrides and stock SHA-256 digests for `agy v1.5.21`. |
-| [`hub-wrapper.sh`](./hub-wrapper.sh) | Installed at `~/.gemini/bin/agy`: exports `agy-neo.conf` keepalive and auto-compact policy and routes gateway/`--hub` sessions. |
+| [`hub-wrapper.sh`](./hub-wrapper.sh) | Installed at `~/.local/bin/agy` (execs `~/.local/bin/agy-bin`): exports `agy-neo.conf` overrides and routes `AGY_LOCAL_GATEWAY=on` / `modelProvider: "gemini"` sessions across interactive and daemon callers with zero shell aliases. |
 | [`agy-neo.conf`](./agy-neo.conf), [`statusline.sh`](./statusline.sh), [`title.sh`](./title.sh) | Policy file (`~/.gemini/antigravity-cli/agy-neo.conf`), zero-fork `<app_data_dir>`-aware status line (`CacheKeepalive` & `AUTO_COMPACT_WINDOW`), and OSC 2 terminal title script (`<glyph> <dir> ⋅ <title>`). |
 | [`skills/`](./skills/), [`hooks/`](./hooks/), [`mcp_config.example.json`](./mcp_config.example.json), [`gateway_models.example.json`](./gateway_models.example.json) | Antigravity-only multimodal skills (`visual-inspect`, `audio-inspect`), `PreToolUse` `audio-read-guard` hook + script synced on `--apply`, sanitized `chrome-devtools-mcp` WebP screenshot config, and multi-model Gateway `models.list` reference (Gemini 4 + 5-tier Codex/Devin GPT-6.2). |
 | [`consult_gemini_mcp.py`](./consult_gemini_mcp.py) | MCP server delegating queries to a shared `agy acp` process. |
