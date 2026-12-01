@@ -23,7 +23,7 @@ import urllib.request
 
 # The base and path that `updater.GetManifestURLFromBase` builds: `%s/manifests/%s_%s%s.json`.
 UPDATER_BASE = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app"
-INSTALLED = pathlib.Path.home() / ".local/bin/agy"
+INSTALLED = pathlib.Path.home() / ".local/bin/agy-bin"
 ARCHES = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "amd64", "amd64": "amd64"}
 
 

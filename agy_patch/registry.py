@@ -6,6 +6,7 @@ from typing import Callable, NamedTuple
 
 from .asm import PatchSite
 from .cortex import (
+    _resolve_auto_update_sites,
     _resolve_context_window_sites,
     _resolve_monitor_sites,
     _resolve_prompt_template_sites,
@@ -46,10 +47,25 @@ class GroupSpec(NamedTuple):
 GROUP_SPECS: tuple[GroupSpec, ...] = (
     GroupSpec(
         name="context-window",
-        required=("GetCheckpointConfig", "applyFeatureProviderCheckpointOverrideConfig", "getMaxTokensForStep", "stepToMessage"),
+        required=(
+            "GetCheckpointConfig",
+            "applyFeatureProviderCheckpointOverrideConfig",
+            "getMaxTokensForStep",
+            "stepToMessage",
+            "autoCompactOverrideSpec",
+            "osGetenv",
+            "stringsTrimSpace",
+        ),
         any_of=(),
         needs=None,
         resolve=lambda data, funcs, out, ver, strict: _resolve_context_window_sites(data, funcs),
+    ),
+    GroupSpec(
+        name="auto-update",
+        required=("triggerUpdateShared", "osGetenv"),
+        any_of=(),
+        needs=None,
+        resolve=lambda data, funcs, out, ver, strict: _resolve_auto_update_sites(data, funcs),
     ),
     GroupSpec(
         name="palette-typography",
@@ -270,6 +286,7 @@ def resolve_patch_sites(data: bytes | bytearray, version: str, strict: bool = Fa
     cot_step_sites, cot_strip_site = out["cot-rendering"]
     return (
         *out["context-window"],
+        *out["auto-update"],
         *cot_step_sites,
         *pal_pre,
         out["statusline-refresh"],

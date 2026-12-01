@@ -10,6 +10,7 @@ ELAPSED_CODE = 0x1E0         # executable leaf detours + effort matcher in __TEX
 LIGHT_LEAF_ROOM = 0x80       # bytes Site #49h's leaf may take before Site #50i's detours
 GAP_LEAF_ROOM = 0x40         # bytes Site #49k's leaf may take before Site #49h's
 CODE_THEME_LEAF_ROOM = 0xE0  # bytes Site #58b's adaptive light/dark code-theme leaves take before Site #49k's
+AUTO_COMPACT_LEAF_ROOM = 0x40  # bytes Site #7e's default 512K auto-compact leaf takes before Site #58b's
 
 
 def _elapsed_base(data: bytes | bytearray) -> int:
@@ -45,6 +46,15 @@ def _code_theme_leaf_base(data: bytes | bytearray) -> int:
     base = (_gap_leaf_base(data) - CODE_THEME_LEAF_ROOM) & ~0xF
     if base < fill:
         raise RuntimeError("the __TEXT fill has no room for the adaptive code-theme leaves")
+    return base
+
+
+def _auto_compact_leaf_base(data: bytes | bytearray) -> int:
+    """File offset of Site #7e's default 512K auto-compact leaf, before Site #58b's."""
+    fill, _ = _text_tail_cave(data)
+    base = (_code_theme_leaf_base(data) - AUTO_COMPACT_LEAF_ROOM) & ~0xF
+    if base < fill:
+        raise RuntimeError("the __TEXT fill has no room for the default auto-compact leaf")
     return base
 
 

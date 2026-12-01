@@ -9,7 +9,7 @@ Prompt templates: writes every file in templates/v<version>/system_prompts/, the
 change, for the version the binary reports, once each original matches its recorded digest
 (prompt_templates.py).
 
-Every --apply rebuilds from the clean agy.v<version>.orig backup and re-signs the binary.
+Every --apply rebuilds from the clean agy-bin.v<version>.orig backup and re-signs the binary.
 """
 
 from __future__ import annotations

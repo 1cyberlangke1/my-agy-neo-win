@@ -1,12 +1,12 @@
 #!/bin/zsh
-# Antigravity wrapper (~/.gemini/bin/agy): unified local CLIProxyAPI gateway routing
-# and native prompt-cache keepalive policy for both CLI and VS Code (--hub) sessions.
+# Antigravity wrapper (~/.local/bin/agy -> ~/.local/bin/agy-bin): unified local CLIProxyAPI
+# gateway routing, agy-neo.conf policy, and macOS Keychain SSH fix for all CLI and daemon callers.
 
-# Never let a background update replace the patched binary. Extension-spawned processes
-# do not reliably inherit ~/.zshrc. The updater accepts only the exact string "true".
+# Defense-in-depth alongside the in-binary auto-update patch; explicit `agy update` bypasses this
+# and updates ~/.local/bin/agy-bin in place via os.Executable().
 export AGY_CLI_DISABLE_AUTO_UPDATE=true
 
-agy_bin=$HOME/.local/bin/agy
+agy_bin=$HOME/.local/bin/agy-bin
 
 # Load policy from agy-neo.conf: native keepalive (AGY_CACHE_MAX_TOUCHES) and
 # auto-compaction threshold (AGY_CLI_AUTO_COMPACT_OVERRIDE).

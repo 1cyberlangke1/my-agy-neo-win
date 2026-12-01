@@ -30,6 +30,8 @@ TARGET_SYMBOLS: dict[str, str] = {
     "applyFeatureProviderCheckpointOverrideConfig": "google3/third_party/jetski/cortex/config/config.applyFeatureProviderCheckpointOverrideConfig",
     "getMaxTokensForStep": "google3/third_party/jetski/cortex/chatconverters/chatconverters.(*TrajectoryChatConverter).getMaxTokensForStep",
     "stepToMessage": "google3/third_party/oneharness/internal/core/serializers/serializers.DefaultSerializer.stepToMessage",
+    "autoCompactOverrideSpec": "google3/third_party/jetski/cli/store/store.AutoCompactOverrideSpec",
+    "triggerUpdateShared": "google3/third_party/jetski/cli/updater/updater.triggerUpdateShared",
     "rendererStart": "google3/third_party/golang/charm_land/bubbletea/v/v2/tea.(*cursedRenderer).start",
     "rendererClose": "google3/third_party/golang/charm_land/bubbletea/v/v2/tea.(*cursedRenderer).close",
     "rendererFlush": "google3/third_party/golang/charm_land/bubbletea/v/v2/tea.(*cursedRenderer).flush",

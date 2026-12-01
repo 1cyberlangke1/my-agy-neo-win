@@ -50,7 +50,7 @@ import capture_prompt
 import patch_agy
 import prompt_templates
 
-DEFAULT_BINARY = Path.home() / ".local/bin/agy"
+DEFAULT_BINARY = Path.home() / ".local/bin/agy-bin"
 STATE_DIR = Path.home() / ".gemini" / capture_prompt.STATE_SUBDIR
 WIRE_MODELS = [
     *(f"gemini-4-neon-{e}" for e in ("low", "medium", "high", "xhigh")),
@@ -613,8 +613,6 @@ def run_live_probe(binary: Path) -> tuple[bool, str]:
     env.update(
         TERM="xterm-256color",
         COLORTERM="truecolor",
-        AGY_CLI_DISABLE_AUTO_UPDATE="true",
-        AGY_CLI_AUTO_COMPACT_OVERRIDE="512K",
         AGY_LLM_GATEWAY_URL=f"http://127.0.0.1:{server.server_port}",
         AGY_LLM_GATEWAY_API_KEY="probe",
         AGY_LLM_GATEWAY_WIRE_PROTOCOL="genai",
