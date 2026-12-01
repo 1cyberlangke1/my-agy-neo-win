@@ -28,7 +28,7 @@ from .palette import _resolve_site34
 from .tui_styles import _resolve_mark_redirect, _resolve_site21, _resolve_site58, _resolve_site_palette, _resolve_site26, _resolve_site22, _resolve_site16, _resolve_site14, _resolve_site17, _resolve_site24
 from .thoughts import _resolve_site53, _resolve_site54
 from .pending import _resolve_site49k, _resolve_site49, _resolve_site49h, _resolve_site56, _resolve_site50, _resolve_site51
-from .keepalive import _resolve_keepalive, _resolve_keepalive_routing
+from .keepalive import _resolve_keepalive, _resolve_keepalive_routing, _resolve_keepalive_gateway_models
 from .color_scheme import resolve_color_scheme
 def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, int, bytes]]:
     """定位并验证所有站点。input=PE 字节; output=[(站点配置, 文件偏移, 补丁字节)]; 预期=失败快速报错。"""
@@ -143,6 +143,8 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_keepalive(data, funcs))
         elif strategy == "keepalive_routing":
             resolved.extend(_resolve_keepalive_routing(data, funcs))
+        elif strategy == "keepalive_gateway_models":
+            resolved.extend(_resolve_keepalive_gateway_models(data, funcs))
         elif strategy == "site7b_cave":
             resolved.extend(_resolve_site7b(data, funcs))
         elif strategy == "site22_chevron":

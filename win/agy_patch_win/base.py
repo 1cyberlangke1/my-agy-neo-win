@@ -22,6 +22,8 @@ __all__ = [
     "_S16_STUB_DELTA",
     "_S14_STUB_DELTA",
     "_S24_DELTA",
+    "_KGM_STUB_DELTA",
+    "_KGM_STUB_LEN",
     "REPO",
     "SITES_PATH",
     "SHAPES_PATH",
@@ -1078,6 +1080,12 @@ _S14_STUB = (
 
 
 _S24_DELTA = 0x180           # google_i 段内偏移(旧 FO 0xD5EF980 - 段 raw 0xD5EF800), 段布局版本无关
+
+# #3a2 / #3a3: 尾洞预算分层(上游 caves.py 同思路), 与 #46/#47 的 +0x10 分开
+_KGM_STUB_DELTA = 0x50          # 占位模型守卫 stub(相对 _find_or_create_cave 的尾洞基址)
+_KGM_STUB_LEN = 52
+_KSX_STUB_DELTA = 0xA0          # stopLocked 未命中出口清理桩
+_KSX_STUB_LEN = 28
 _S24_MAGIC = b"S24\x01"
 _S24_CODE = 37
 

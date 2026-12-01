@@ -92,6 +92,12 @@
   "5c21acc962a75b39",
   "897bd5cacc0c0c61"
  ],
+ "keepalive_gateway_models_guard": [
+  "3efc485072d6bb31"
+ ],
+ "keepalive_gateway_models_stub": [
+  "1f03f8b60043ef9a"
+ ],
  "keepalive_nil_provider_routing": [
   "f2e1a0c880d2c4fb"
  ],
@@ -124,6 +130,12 @@
  ],
  "keepalive_stop_hook": [
   "3916d86ebebe1038"
+ ],
+ "keepalive_stop_miss_clear": [
+  "f4fbdff161f41564"
+ ],
+ "keepalive_stop_miss_stub": [
+  "951c419e2e6a90eb"
  ],
  "leaf_section_count": [
   "e4a6a0577479b2b4"

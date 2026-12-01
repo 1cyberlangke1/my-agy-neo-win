@@ -582,7 +582,13 @@
       "domain": "cache-keepalive",
       "note": "#2/#3a: nil FeatureProvider 也注册 keepalive(把 nil 守卫改成清槽直通); 带 parent_cascade_id 的 subagent 一律跳过 keepalive(上游把条件分支改成无条件 early return)"
     },
+
     {
+      "id": "keepalive_gateway_models",
+      "strategy": "keepalive_gateway_models",
+      "domain": "cache-keepalive",
+      "note": "#3a2/#3a3(上游 0f78ecf): 自定义网关占位模型(GPT/Devin, 枚举 0x536..0x555)不发 maxOutputTokens:1 保活触摸, 且 stopLocked 未命中出口也清残留遥测"
+    },    {
       "id": "site51_drip_partial",
       "strategy": "site51_stub",
       "domain": "cot-rendering",

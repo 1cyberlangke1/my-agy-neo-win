@@ -17,6 +17,7 @@ for _p in (str(_WIN), str(_REPO)):
 
 from .base import (
     KEEPALIVE_G_HASH_RVA,
+    KEEPALIVE_G_VAL_RVA,
     PatchError,
     _BSL_FIELD_READ_DELTA,
     _BSL_FIELD_READ_STOCK,
@@ -42,6 +43,11 @@ from .base import (
     _X64Block,
     _calls_to,
     _find_fn_padding,
+    _find_or_create_cave,
+    _KGM_STUB_DELTA,
+    _KGM_STUB_LEN,
+    _KSX_STUB_DELTA,
+    _KSX_STUB_LEN,
     _go_struct_type,
     _go_types_base,
 )
@@ -457,4 +463,156 @@ def _resolve_keepalive_routing(data: bytes, funcs: dict[str, tuple[int, int]]) -
     sites.append(({"id": "keepalive_skip_subagents", "domain": "cache-keepalive",
                    "note": "#3a modelapiccpa.(*keepAlives).beforeRequest -> parent_cascade_id 非空(=subagent) 时无条件 early return"},
                   skip_fo, redirect3))
+    return sites
+
+
+_KGM_MAGIC = b"KGM1"
+_KSX_MAGIC = b"KSX1"
+
+
+def _slot_cave_fo(data: bytes, delta: int, length: int, head: bytes) -> int:
+    """尾洞基址 + delta 取一个 slot(预算分层); 落点必须是 INT3 或本组已写入的 stub。"""
+    fo = (_find_or_create_cave(data) + delta) & ~0xF
+    cur = bytes(data[fo:fo + length])
+    if cur != b"\xcc" * length and not cur.startswith(head):
+        raise PatchError(f"[#3a2] 尾洞 +0x{delta:x} 被占用: {cur[:16].hex()}")
+    return fo
+
+
+def _resolve_keepalive_gateway_models(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """#3a2/#3a3(上游 0f78ecf): 自定义网关占位模型不发保活; stopLocked 未命中出口也清遥测。
+
+    input=PE 字节 + 符号表; output=[(站点配置, 文件偏移, 补丁字节)]; 预期=幂等, 结构不符报错。
+
+    #3a2 占位模型(GPT/Devin)的 max_output_tokens 必须 >=16, 而 Gemini 保活是
+         `maxOutputTokens:1` 的触摸 => beforeRequest 里模型枚举落在占位区就跳过。
+         枚举区来由: buildResponseFromAdminModelList 的 `and ecx,0x1f` + `add ecx,imm32`;
+         v1.5.20 实测基址 0x536、宽度 32。守卫: `mov r8,[rsp+0x118]; test r8,r8; jle`;
+         请求对象 [rsp+0x110], 模型枚举在该对象 [0]。
+    #3a3 stopLocked 未命中出口也只有 leave;ret, 但上游要它在未命中时也清残留遥测;
+         这里把 `test bl,bl; je miss` 所在 5B 改成一跳: 命中补回 mov rsi,[rax] 回原流程,
+         未命中则清遥测后 leave;ret。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    rva = lambda fo: pe_backend.file_off_to_rva(secs, fo)
+    for sym in ("buildResponseFromAdminModelList", "keepAlivesBeforeRequest", "keepAlivesStopLocked"):
+        if sym not in funcs:
+            raise PatchError(f"[#3a2] 缺少符号 {sym}")
+    ts = next(s for s in secs if s.name == ".text")
+    sites: list[tuple[dict, int, bytes]] = []
+
+    # ---- #3a2 ----
+    admin_lo, admin_hi = funcs["buildResponseFromAdminModelList"]
+    bases = [
+        struct.unpack_from("<I", data, k + 5)[0]
+        for k in range(admin_lo, admin_hi - 9)
+        if bytes(data[k:k + 3]) == b"\x83\xe1\x1f" and bytes(data[k + 3:k + 5]) == b"\x81\xc1"
+    ]
+    if len(bases) != 1:
+        raise PatchError(f"[#3a2] 占位枚举区 {len(bases)} 处(期望1)")
+    ph_base = bases[0]
+
+    brq_lo, brq_hi = funcs["keepAlivesBeforeRequest"]
+    hdr = bytes.fromhex("4c8b84241801000066904d85c07e")
+
+    def build_guard(cave_rva: int, stop_rva: int, cont_rva: int) -> bytes:
+        c = bytearray(bytes.fromhex("4c8b842418010000"))            # mov r8,[rsp+0x118]
+        c += bytes.fromhex("4d85c0")                                # test r8,r8
+        c += bytes([0x7E, 0x1D])                                    # jle stop(0x2a)
+        c += bytes.fromhex("4c8b9c2410010000")                      # mov r11,[rsp+0x110]
+        c += bytes.fromhex("4d85db")                                # test r11,r11
+        c += bytes([0x74, 0x15])                                    # je cont(0x2f)
+        c += bytes.fromhex("458b1b")                                # mov r11d,[r11]
+        c += bytes.fromhex("4181eb") + struct.pack("<I", ph_base)   # sub r11d, base
+        c += bytes.fromhex("4183fb20")                              # cmp r11d, 0x20
+        c += bytes([0x73, 0x05])                                    # jae cont(0x2f)
+        c += b"\xe9" + struct.pack("<i", stop_rva - (cave_rva + 0x2F))
+        c += b"\xe9" + struct.pack("<i", cont_rva - (cave_rva + 0x34))
+        return bytes(c)
+
+    guard_len = len(build_guard(0, 0, 0))
+    hits = [k for k in range(brq_lo, brq_hi - len(hdr)) if bytes(data[k:k + len(hdr)]) == hdr]
+    magic_at = data.find(_KGM_MAGIC, ts.raw_ptr, ts.raw_ptr + ts.raw_size)
+    if hits:
+        if len(hits) != 1:
+            raise PatchError(f"[#3a2] maxPings 守卫 {len(hits)} 处")
+        site = hits[0]
+        jle_at = site + 0x0D
+        stop_fo = jle_at + 2 + struct.unpack_from("<b", data, jle_at + 1)[0]
+        cont_fo = site + 15
+        cave_fo = _slot_cave_fo(data, _KGM_STUB_DELTA, guard_len + len(_KGM_MAGIC),
+                                bytes.fromhex("4c8b842418010000"))
+        cave_rva = rva(cave_fo)
+        sites.append(({"id": "keepalive_gateway_models_stub", "domain": "cache-keepalive",
+                       "note": "#3a2 stub: maxPings<=0 或模型枚举落在占位区(0x%x..0x%x) -> 跳过保活"
+                               % (ph_base, ph_base + 0x1F)},
+                      cave_fo, build_guard(cave_rva, rva(stop_fo), rva(cont_fo)) + _KGM_MAGIC))
+        sites.append(({"id": "keepalive_gateway_models_guard", "domain": "cache-keepalive",
+                       "note": "#3a2 beforeRequest -> 自定义网关占位模型不注册保活(上游 0f78ecf)"},
+                      site, x64codec.jmp_rel32(_IMAGE_BASE + rva(site), _IMAGE_BASE + cave_rva) + b"\x90" * 10))
+    else:
+        if magic_at < 0:
+            raise PatchError("[#3a2] 已补丁但找不到 KGM1")
+        cave_fo = magic_at - guard_len
+        cave_rva = rva(cave_fo)
+        cands = [k for k in range(brq_lo, brq_hi - 5)
+                 if data[k] == 0xE9 and rva(k) + 5 + struct.unpack_from("<i", data, k + 1)[0] == cave_rva]
+        if len(cands) != 1:
+            raise PatchError(f"[#3a2] 已补丁形态下重定向 {len(cands)} 处")
+        sites.append(({"id": "keepalive_gateway_models_stub", "domain": "cache-keepalive",
+                       "note": "#3a2 stub"}, cave_fo,
+                      bytes(data[cave_fo:cave_fo + guard_len + len(_KGM_MAGIC)])))
+        sites.append(({"id": "keepalive_gateway_models_guard", "domain": "cache-keepalive",
+                       "note": "#3a2 guard"}, cands[0], bytes(data[cands[0]:cands[0] + 15])))
+
+    # ---- #3a3 ----
+    sl_lo, sl_hi = funcs["keepAlivesStopLocked"]
+
+    def build_miss(cave_rva: int, hit_cont_rva: int) -> bytes:
+        c = bytearray(bytes.fromhex("84db"))                     # test bl,bl
+        c += bytes([0x74, 0x08])                                 # je miss(0x0c)
+        c += bytes.fromhex("488b30")                             # mov rsi,[rax]
+        c += b"\xe9" + struct.pack("<i", hit_cont_rva - (cave_rva + 0x0C))
+        c += bytes.fromhex("488d05") + struct.pack("<i", KEEPALIVE_G_VAL_RVA - (cave_rva + 0x13))
+        c += bytes.fromhex("48c70000000000")                     # mov qword [rax],0
+        c += bytes.fromhex("c9c3")                               # leave; ret
+        return bytes(c)
+
+    miss_len = len(build_miss(0, 0))
+    smagic = data.find(_KSX_MAGIC, ts.raw_ptr, ts.raw_ptr + ts.raw_size)
+    if smagic >= 0:
+        cave_fo = smagic - miss_len
+        cave_rva = rva(cave_fo)
+        cands = [k for k in range(sl_lo, sl_hi - 5)
+                 if data[k] == 0xE9 and rva(k) + 5 + struct.unpack_from("<i", data, k + 1)[0] == cave_rva]
+        if len(cands) != 1:
+            raise PatchError(f"[#3a3] 已补丁形态下未命中跳转 {len(cands)} 处")
+        sites.append(({"id": "keepalive_stop_miss_stub", "domain": "cache-keepalive",
+                       "note": "#3a3 未命中出口清理桩"}, cave_fo,
+                      bytes(data[cave_fo:cave_fo + miss_len + len(_KSX_MAGIC)])))
+        sites.append(({"id": "keepalive_stop_miss_clear", "domain": "cache-keepalive",
+                       "note": "#3a3 stopLocked 未命中出口 -> 清遥测"}, cands[0],
+                      bytes(data[cands[0]:cands[0] + 5])))
+        return sites
+
+    miss_hits = []
+    for k in range(sl_lo, sl_hi - 6):
+        if bytes(data[k:k + 3]) != bytes.fromhex("84db74"):
+            continue
+        tgt = k + 4 + struct.unpack_from("<b", data, k + 3)[0]
+        if bytes(data[tgt:tgt + 2]) == bytes.fromhex("c9c3"):
+            miss_hits.append((k, tgt))
+    if len(miss_hits) != 1:
+        raise PatchError(f"[#3a3] stopLocked 未命中分支 {len(miss_hits)} 处(期望1)")
+    miss_fo, _t = miss_hits[0]
+    if bytes(data[miss_fo + 4:miss_fo + 7]) != bytes.fromhex("488b30"):
+        raise PatchError(f"[#3a3] 未命中分支后不是 mov rsi,[rax]: {data[miss_fo:miss_fo + 8].hex()}")
+    cave_fo = _slot_cave_fo(data, _KSX_STUB_DELTA, miss_len + len(_KSX_MAGIC), bytes.fromhex("84db74"))
+    cave_rva = rva(cave_fo)
+    sites.append(({"id": "keepalive_stop_miss_stub", "domain": "cache-keepalive",
+                   "note": "#3a3 未命中出口清理桩: 未命中则清遥测 + leave;ret"},
+                  cave_fo, build_miss(cave_rva, rva(miss_fo + 7)) + _KSX_MAGIC))
+    sites.append(({"id": "keepalive_stop_miss_clear", "domain": "cache-keepalive",
+                   "note": "#3a3 stopLocked 未命中出口 -> 清残留保活遥测(上游 0f78ecf)"},
+                  miss_fo, b"\xe9" + struct.pack("<i", cave_rva - (rva(miss_fo) + 5))))
     return sites
