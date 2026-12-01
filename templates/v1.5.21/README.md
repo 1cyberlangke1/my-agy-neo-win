@@ -1,6 +1,6 @@
 # `templates/v1.5.21/`: The Whole `agy` v1.5.21 CLI System Prompt
 
-The CLI system prompt, section by section, in the order the model receives it (`agy v1.5.21`). Google's text is not in this repo: `python3 capture_prompt.py --binary ~/.local/bin/agy.v1.5.21.orig` writes the rendered prompt, the tool schemas and every template to `stock/` here, which git ignores. [`system_prompts/`](./system_prompts/) holds only the templates we change, which `patch_agy.py --apply` writes into the binary. `patch_agy.py` uses this directory only for a binary that reports `v1.5.21`.
+The CLI system prompt, section by section, in the order the model receives it (`agy v1.5.21`). Google's text is not in this repo: `python3 capture_prompt.py --binary ~/.local/bin/agy-bin.v1.5.21.orig` writes the rendered prompt, the tool schemas and every template to `stock/` here, which git ignores. [`system_prompts/`](./system_prompts/) holds only the templates we change, which `patch_agy.py --apply` writes into the binary. `patch_agy.py` uses this directory only for a binary that reports `v1.5.21`.
 
 | # | Section | Source | Status | Chars sent (stock → now) |
 | ---: | :--- | :--- | :--- | ---: |
@@ -27,7 +27,7 @@ Upstream `v1.5.21` leaves all 5 overridden templates byte-for-byte identical to 
 ## Editing
 
 1. Edit a file in `system_prompts/`. Keep every `{{ }}` action: they are Go `text/template` code that `agy` runs each turn, and the text must fit the original slot (`patch_agy.py` reports the limit).
-2. Add or update its `reason` in [`prompt_overrides.json`](./prompt_overrides.json), with the `stock_sha256` of Google's original: `python3 prompt_templates.py <name> --digest --binary ~/.local/bin/agy.v1.5.21.orig`.
+2. Add or update its `reason` in [`prompt_overrides.json`](./prompt_overrides.json), with the `stock_sha256` of Google's original: `python3 prompt_templates.py <name> --digest --binary ~/.local/bin/agy-bin.v1.5.21.orig`.
 3. `python3 patch_agy.py --apply`, then `python3 capture_prompt.py` to see the prompt the model now receives (`.cache/system-prompt/v<ver>/PROMPT.md`; diff it against `stock/PROMPT.md`).
 
 An empty file removes its section; deleting the file and its entry restores Google's. Patching from the clean backup stops unless each changed template's original in the binary still has its `stock_sha256`, and unless every changed file has a `reason`.

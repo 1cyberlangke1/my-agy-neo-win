@@ -91,11 +91,11 @@ In both functions, after verifying the model is in `backend.ContextWindowSelecta
 
 ## 3. Version-Adaptive Resolution (`patch_agy.py` & `agy_patch/`)
 
-Rather than relying on static file offsets that break when `agy` auto-updates, `patch_agy.py` (backed by the modular `agy_patch/` package: `asm`, `symbols`, `paths`, `caves`, `cortex`, `tui_styles`, `thoughts`, `pending`, `keepalive`, `registry`, `ops`) resolves all 157 sites dynamically across 19 groups:
+Rather than relying on static file offsets that break when `agy` auto-updates, `patch_agy.py` (backed by the modular `agy_patch/` package: `asm`, `symbols`, `paths`, `caves`, `cortex`, `tui_styles`, `thoughts`, `pending`, `keepalive`, `registry`, `ops`) resolves all 163 sites dynamically across 20 groups:
 1. **Per-Group Mach-O `__lrodata_gopcln` Symbol Lookup**: Parses the 64-bit Mach-O section headers (`__text` and `__lrodata_gopcln`) and Go 1.20+ `pclntab` (`magic = 0xFFFFFFF1`) once in `agy_patch/symbols.py` (`locate_symbols`). Each group in `agy_patch/registry.py` (`GROUP_SPECS`) declares only the symbols (and version-variant `any_of` alternatives, e.g. `pendingLineLayout | pendingLineView`) it actually uses, so a renamed upstream symbol marks only the affected group(s) failed in `resolve_site_groups` while every unaffected group resolves cleanly.
 2. **Invariant Pre-Anchors & Stock Shapes**: Within each bounded function, locates each site via invariant instruction patterns (unique within the function) and verifies normalized ARM64 stock shapes against `site_shapes.json` (§5.6).
 3. **Dynamic ARM64 Branch & Offset Encoding**: Automatically computes PC-relative `b`/`bl`/`adrp+add` displacements and derives stack/struct offsets from upstream prologues and accessors across releases.
-4. **Versioned Clean Backups**: Detects the binary version via `agy --version` and creates a version-specific clean backup (`agy.v1.5.21.orig`, etc.) before patching.
+4. **Versioned Clean Backups**: Detects the binary version via `agy-bin --version` and creates a version-specific clean backup (`agy-bin.v1.5.21.orig`, etc.) before patching.
 
 ---
 
