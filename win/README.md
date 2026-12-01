@@ -9,7 +9,7 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 
 | 组件 | Windows 方案 | 状态 |
 | :--- | :--- | :--- |
-| 二进制补丁器 | `patch_agy_win.py`（shim）+ `agy_patch_win/` 包 + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ **适配 agy v1.5.20，177 站点全绿**，`--probe/--apply/--revert` 四层验证通过（详见 `references/windows-v1.5.20-upgrade.md`） |
+| 二进制补丁器 | `patch_agy_win.py`（shim）+ `agy_patch_win/` 包 + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ **适配 agy v1.5.20，177 站点全绿**，`--probe/--apply/--revert` 四层验证通过（详见 `references/windows-version-history.md`） |
 | 运行时脚本 `title.sh` / `statusline.sh` | `title.sh` 原版原样运行；`statusline_win.sh` = 原版副本 + 4 处本机适配（PATH git / tail / 注册表明暗 / max effort 档）——上游 `statusline.sh` 零改动 | ✅ 实测运行（含 `max` 档渲染 `Ne-max`） |
 | 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要；上游原版零改动，Windows 用副本 `hub-wrapper_win.sh`（二进制 fallback + 删除 macOS Keychain 块） | ✅ 可用 |
 | MCP `consult_gemini` | TCP loopback 适配（`consult_gemini/_compat.py`） | ✅ 已适配 |
@@ -59,8 +59,7 @@ win/
     ├── windows-runtime-and-hub.md          运行时脚本与 consult-gemini hub
     ├── windows-prompt-templates.md         系统提示词模板覆盖
     ├── windows-monitoring-teardown.md      审查与遥测体系逆向（isMonitorEnabled 总闸定性）
-    ├── windows-new-domains.md              v1.5.19 新语义域 x64 适配 + 行为层验证(A/B/C)
-    ├── windows-v1.5.20-upgrade.md          v1.5.20 全量重适配：符号/站点/动态落点/四层验证
+    ├── windows-version-history.md          版本历史与升级闭环(各版本要动什么/踩过的坑)
     ├── windows-update-and-compact.md       #7e 默认 512K 自动压缩 + 关后台静默更新（上游 999468f）
     └── windows-multimodal.md              max effort 档 + 多模态 skills/audio hook/MCP 截图参考的 Windows 适配
 ```
