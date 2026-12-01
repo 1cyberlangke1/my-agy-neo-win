@@ -153,3 +153,4 @@ v1.5.20 作为新版本，40 个站点的 stock 指令骨架指纹未在 `site_s
 | v1.5.18 | 初始 Windows 移植，167 站点 + 5 模板 |
 | v1.5.19 | 新增 work-efficiently / subagent-models 语义域（A/B/C 三站点） |
 | v1.5.20 | 全量重适配；170 站点；color_scheme 从写死偏移改动态 resolver；四层验证全绿 |
+| v1.5.20 + 上游 0f78ecf | 追加 4 站点（#3a2/#3a3 自定义网关占位模型跳过保活、stopLocked 未命中出口清遥测）→ **174 站点全绿**；statusline 补 GPT/Devin 模型缩写 |

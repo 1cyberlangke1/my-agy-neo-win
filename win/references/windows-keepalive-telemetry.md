@@ -224,17 +224,27 @@ and the upstream macOS writer uses the same claim/verify rule (patch_agy.py: `pi
   Live probe reports `keepalive(state=1,left=12)`; `--ka-wait` additionally observes a real
   ping (`-keepalive-1`, `maxOutputTokens=1`, same sessionId) crossing the 270 s timer.
 
-## 待移植: 上游 0f78ecf (自定义网关占位模型跳过保活)
+## 上游 0f78ecf 移植: 自定义网关占位模型跳过保活
 
-上游 commit `0f78ecf` 新增两条站点, Windows 侧**尚未移植**(已合并上游代码, 站点仍为 170 个, 全绿)。
-本机 v1.5.20 的逆向结论已探明, 下次接着做可直接用:
+上游 commit `0f78ecf` 新增两条站点, Windows 侧**已移植**(站点总数 170 -> 174, 全绿)。
 
-| 项 | v1.5.20 Windows 实测 |
+| 上游站点 | Windows 实现 | 语义 |
+| --- | --- | --- |
+| `beforeRequest` 占位模型不保活 | `#3a2` stub + guard: `maxPings<=0` **或** 模型枚举落在占位区 -> 跳到同一条 stop 路径(即 `stopLocked` 取消定时器) | 与上游同目标同效果 |
+| `stopLocked` 未命中出口清遥测 | `#3a3`: 未命中 -> 清遥测 -> `leave;ret`; 命中路径原样 | 两个出口都清, 与上游一致 |
+
+v1.5.20 Windows 实测锚点:
+
+| 项 | 值 |
 | --- | --- |
-| 占位模型枚举区来源 | `gateway.buildResponseFromAdminModelList` (fo `0x2dc2540`): `and ecx,0x1f` @`0x2dc2c71` + `add ecx,imm32` @`0x2dc2c74`, imm=`0x536`, 宽度 32 |
-| beforeRequest maxPings 守卫 | fo `0x38e9bf6`: `mov r8,[rsp+0x118]`; `test r8,r8`; `jle 0x38e9c26`(stop 路径), 继续点 `0x38e9c05` |
-| 请求对象 / 模型枚举 | 请求对象指针 `[rsp+0x110]`, 模型枚举在该对象 `[0]` |
-| stopLocked 未命中出口 | fo `0x38eaf9a`: `test bl,bl; je 0x38eafeb`, 未命中出口只有 `leave;ret`(2B), 需借 5B 窗口改跳或等价处理 |
-| 落点约定 | .text 尾洞基址(`_find_or_create_cave`)+ delta 分层, 与 #46/#47 的 `+0x10` 分开 |
+| 占位枚举区来源 | `gateway.buildResponseFromAdminModelList` (fo `0x2dc2540`): `and ecx,0x1f` @`0x2dc2c71` + `add ecx,imm32` @`0x2dc2c74`, 基址 `0x536`, 宽度 32 |
+| beforeRequest 守卫 | fo `0x38e9bf6`: `mov r8,[rsp+0x118]`(maxPings); `test r8,r8`; `jle 0x38e9c26`(stop), 继续点 `0x38e9c05` |
+| 请求对象 / 模型枚举 | `[rsp+0x110]` 是请求对象, 模型枚举在该对象 `[0]` |
+| stopLocked 未命中出口 | fo `0x38eaf9a`: `test bl,bl; je <leave;ret>`; 借 5B 窗口改成跳转(命中补回 `mov rsi,[rax]` 回原流程) |
+| 落点 | .text 尾洞预算分层: `_KGM_STUB_DELTA=0x50`(#3a2), `_KSX_STUB_DELTA=0xA0`(#3a3), 与 #46/#47 的 `+0x10` 分开 |
 
-注意: 本轮试做的实现已回退(工作区干净), 安装版仍是 170 站点全绿。
+验证: stock/patched `--probe` 174/174; 安装版 `--version` = 1.5.20; 重复 apply 4 个新站点幂等跳过;
+`live --ka-wait` 证明 Gemini 模型(`gemini-4-hydrogen-high`)的保活 ping 仍正常发出(守卫不误伤)。
+
+顺带上游同 commit 的 `statusline.sh` 改动也一并移植: `win/statusline_win.sh` 增加
+`*devin*6?2*astra*` / `*sol*` / `*6?2*astra*` / `*sol*` 四个模型缩写 case(与上游同序同文案)。
