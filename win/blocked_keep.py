@@ -11,6 +11,14 @@
     A/B. core.plannerTerminalState 错误分支: 返回 ERROR(7)+错误 -> 返回 DONE(3)+nil
     G.   core.resolveModelOutput 内容安全分支: 跳重试尾 -> 跳成功返回
 
+边界(刻意不做):
+    * 不改 Gemini 自己的提示文案(那句 "response was blocked by content safety filters"
+      保持原样, 就存在步骤的 error 字段里; TUI 不渲染该字段, 所以界面上只看到正文)。
+    * 不往正文追加任何标记(tag/短标签)。试过两种做法: 就地等长替换 error 文案 +
+      在正文末尾拼标签, 结论都是"要么看不见, 要么出现两份提示", 且需要在 .text 里
+      找洞写 cave, 维护成本高, 故不采用。
+    * 其它重试(网络/限流等)一律不动。
+
 输入: agy.exe 路径 + 动作(patch/revert/probe)
 输出: 每个站点的原/补丁字节与状态
 预期: 幂等; probe 不改文件; revert 精确还原
