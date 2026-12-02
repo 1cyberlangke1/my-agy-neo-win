@@ -77,7 +77,17 @@ def _resolve_site53(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     )
     if len(blk_patched) != 36:
         raise PatchError(f"[#53] 块重排长度 {len(blk_patched)}B != 36B")
-    if cur_blk not in (_S53_BLOCK_STOCK, blk_patched):
+    # stock 里的 lea disp 各版本不同(和 B 块一样按实际二进制构造), 不能拿常量硬比
+    blk_stock = (
+        bytes.fromhex("488b8c2480140100")
+        + b"\x48\x8d\x3d" + struct.pack("<i", sep_disp)
+        + bytes.fromhex("be01000000")
+        + bytes.fromhex("4989c0")
+        + bytes.fromhex("4989d9")
+        + bytes.fromhex("31c0")
+        + bytes.fromhex("488b9c2448290200")
+    )
+    if cur_blk not in (blk_stock, blk_patched):
         raise PatchError(f"[#53] 块形态不符@{hex(blk_at)}: {cur_blk.hex()}")
     out.append(
         ({"id": "site53_block_body_then_header", "domain": "cot-rendering",

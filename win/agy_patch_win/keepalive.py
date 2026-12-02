@@ -43,7 +43,7 @@ from .base import (
     _X64Block,
     _calls_to,
     _find_fn_padding,
-    _find_or_create_cave,
+    _ensure_leaf_section,
     _KGM_STUB_DELTA,
     _KGM_STUB_LEN,
     _KSX_STUB_DELTA,
@@ -331,8 +331,8 @@ def _resolve_keepalive(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[t
     _mk("keepalive_pings_env",
         "modelapiccpa.keepAlivePings -> 读 AGY_CACHE_MAX_TOUCHES(默认 4, 0 禁用)",
         kp_body_fo, bytes.fromhex(
-            "4885c0742748895c24304889442428488b50504889d8488d1db7a40301b91e000000ffd2"
-            "0f1f400084c0750431c0c9c3488b542428488b5230488b442430488d1da5890501b92100"
+            "4885c0742748895c24304889442428488b50504889d8488d1da5620501b91e000000ffd2"
+            "0f1f400084c0750431c0c9c3488b542428488b5230488b442430488d1d65490701b92100"
             "0000ffd2c9c3"),
         body)
 
@@ -470,13 +470,15 @@ _KGM_MAGIC = b"KGM1"
 _KSX_MAGIC = b"KSX1"
 
 
-def _slot_cave_fo(data: bytes, delta: int, length: int, head: bytes) -> int:
+def _slot_cave_fo(data: bytes, delta: int, length: int, head: bytes) -> tuple[int, int]:
     """尾洞基址 + delta 取一个 slot(预算分层); 落点必须是 INT3 或本组已写入的 stub。"""
-    fo = (_find_or_create_cave(data) + delta) & ~0xF
+    # v1.5.21: 尾部 CC 洞只剩 58B -> 桩统一落 .agi49h 追加段(delta 为段内偏移)
+    leaf_raw, _leaf_va, _leaf_hdr = _ensure_leaf_section(data)
+    fo = leaf_raw + delta
     cur = bytes(data[fo:fo + length])
-    if cur != b"\xcc" * length and not cur.startswith(head):
+    if not cur.startswith(head) and any(b not in (0xCC, 0x00) for b in cur):
         raise PatchError(f"[#3a2] 尾洞 +0x{delta:x} 被占用: {cur[:16].hex()}")
-    return fo
+    return fo, _leaf_va + delta   # (文件偏移, RVA): .agi49h 在 stock 里还不存在, 不能用 file_off_to_rva
 
 
 def _resolve_keepalive_gateway_models(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
@@ -532,7 +534,8 @@ def _resolve_keepalive_gateway_models(data: bytes, funcs: dict[str, tuple[int, i
 
     guard_len = len(build_guard(0, 0, 0))
     hits = [k for k in range(brq_lo, brq_hi - len(hdr)) if bytes(data[k:k + len(hdr)]) == hdr]
-    magic_at = data.find(_KGM_MAGIC, ts.raw_ptr, ts.raw_ptr + ts.raw_size)
+    # v1.5.21 起桩搬进 .agi49h(追加在文件尾), 不再在 .text 里 -> 从 .text 起搜到 EOF
+    magic_at = data.find(_KGM_MAGIC, ts.raw_ptr)
     if hits:
         if len(hits) != 1:
             raise PatchError(f"[#3a2] maxPings 守卫 {len(hits)} 处")
@@ -540,9 +543,8 @@ def _resolve_keepalive_gateway_models(data: bytes, funcs: dict[str, tuple[int, i
         jle_at = site + 0x0D
         stop_fo = jle_at + 2 + struct.unpack_from("<b", data, jle_at + 1)[0]
         cont_fo = site + 15
-        cave_fo = _slot_cave_fo(data, _KGM_STUB_DELTA, guard_len + len(_KGM_MAGIC),
-                                bytes.fromhex("4c8b842418010000"))
-        cave_rva = rva(cave_fo)
+        cave_fo, cave_rva = _slot_cave_fo(data, _KGM_STUB_DELTA, guard_len + len(_KGM_MAGIC),
+                                          bytes.fromhex("4c8b842418010000"))
         sites.append(({"id": "keepalive_gateway_models_stub", "domain": "cache-keepalive",
                        "note": "#3a2 stub: maxPings<=0 或模型枚举落在占位区(0x%x..0x%x) -> 跳过保活"
                                % (ph_base, ph_base + 0x1F)},
@@ -579,7 +581,8 @@ def _resolve_keepalive_gateway_models(data: bytes, funcs: dict[str, tuple[int, i
         return bytes(c)
 
     miss_len = len(build_miss(0, 0))
-    smagic = data.find(_KSX_MAGIC, ts.raw_ptr, ts.raw_ptr + ts.raw_size)
+    # v1.5.21 起桩在 .agi49h(文件尾), 同 #3a2: 从 .text 起搜到 EOF
+    smagic = data.find(_KSX_MAGIC, ts.raw_ptr)
     if smagic >= 0:
         cave_fo = smagic - miss_len
         cave_rva = rva(cave_fo)
@@ -607,8 +610,7 @@ def _resolve_keepalive_gateway_models(data: bytes, funcs: dict[str, tuple[int, i
     miss_fo, _t = miss_hits[0]
     if bytes(data[miss_fo + 4:miss_fo + 7]) != bytes.fromhex("488b30"):
         raise PatchError(f"[#3a3] 未命中分支后不是 mov rsi,[rax]: {data[miss_fo:miss_fo + 8].hex()}")
-    cave_fo = _slot_cave_fo(data, _KSX_STUB_DELTA, miss_len + len(_KSX_MAGIC), bytes.fromhex("84db74"))
-    cave_rva = rva(cave_fo)
+    cave_fo, cave_rva = _slot_cave_fo(data, _KSX_STUB_DELTA, miss_len + len(_KSX_MAGIC), bytes.fromhex("84db74"))
     sites.append(({"id": "keepalive_stop_miss_stub", "domain": "cache-keepalive",
                    "note": "#3a3 未命中出口清理桩: 未命中则清遥测 + leave;ret"},
                   cave_fo, build_miss(cave_rva, rva(miss_fo + 7)) + _KSX_MAGIC))

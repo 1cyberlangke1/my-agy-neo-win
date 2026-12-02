@@ -63,3 +63,25 @@ $env:AGY_PROBE_DUMP=<dir>; python -u -X utf8 win\probe_agy_win.py live [--ka-wai
 | `win/patch_agy_win.py --probe/--apply/--revert/--status/--accept-shapes` | 补丁器主入口 |
 
 分析类临时脚本(全符号枚举、xref、逐站点探针)每次升级重写即可, 不纳入仓库。
+
+## v1.5.21 重适配(2026-12)
+
+`agy update` 跳到 v1.5.21 后, 177 站点全部重新定位; 语义未变, 只改了"找指令的方式"。
+
+- **.text 尾部 CC 洞 346B -> 58B**: 所有 cave 类桩迁到 `.agi49h` 追加段(大小 0x400 -> 0x800)。
+  `#47` leaf +0x400 / `#3a2` +0x480 / `#3a3` +0x500 / `#49f` +0x520 / `#49j` +0x540。
+- **palette 基址 0x51088 -> 0x51080**: `#13/#19/#20` 不再写死函数内偏移, 改成
+  「枚举样式色块 -> 取最小槽位为基址 -> UserPrompt(+0x40) 之后第一个 ToolName(+0xD0) ->
+  ToolName 之后第一个 ToolArgs(+0x120)」, 与上游相对顺序等价。
+- **`#17` glamourStyle 帧 0x38 -> 0x4f8**: 栈槽按帧增量平移(`+0x120/0x70` -> `+0x5e0/0x530`);
+  钩子从 `cmp rbx,8; jg` 移到 prologue 12B(`mov rdx,rax; xor; rep stosq; cmp`),
+  桩重放这 12B 后无条件拷 palette+0xD0 -> +0x20, 返回后原 `jne/jg` 依桩内 cmp 的标志执行。
+- **`#50` elapsed 汇合点**: v1.5.20 是 `xor eax,eax`(2B)+`cmovg`+`call`+5B nop(长 0x10);
+  v1.5.21 换成 `mov eax,0`(5B) 且无尾部 nop -> 按真实指令边界推导起点/长度。
+- **`#53` 思考块**: stock 的 `lea rdi,sep` disp 每版都变 -> 按实际二进制构造再比对, 不硬比常量。
+- **幂等修复**: `KGM1`/`KSX1` 桩改到 `.agi49h` 后不能再只在 `.text` 里找, 改成搜到 EOF;
+  `#12`/`#49h`/`#49f` 补上「已补丁形态」探测。
+
+验证: `--apply` -> 再 `--apply`(全部「跳过(已补丁)」, 字节不变) -> `--probe` **177/177** ->
+`--version` 1.5.21 -> `probe_agy_win.py live` 全绿
+(SessionId / keepalive(state=1,left=12) / 512K / DEC2031 237->254+light / thinking 正交)。

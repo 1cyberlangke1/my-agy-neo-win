@@ -35,13 +35,15 @@ def _resolve_site34(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     bg_fo, bg_va = find_dead_data_slot(data)
     f0, f1 = funcs["SetTerminalBackground"]
     # +0x160 稳定锚(函数内唯一)
+    # v1.5.21: 全局 disp32 会漂 -> 只认形状 `cmp dword [rip+disp32],0 ; jne +7`
     anchors = []
     pos = f0
     while True:
-        k = data.find(_SITE34_ANCHOR, pos, f1)
+        k = data.find(b"\x83\x3d", pos, f1)
         if k < 0:
             break
-        anchors.append(k)
+        if k + 9 <= f1 and data[k + 6] == 0x00 and data[k + 7] == 0x75 and data[k + 8] == 0x07:   # 83 3d disp32 imm8 ; jne
+            anchors.append(k)
         pos = k + 1
     if len(anchors) != 1:
         raise PatchError(f"[site34] SetTerminalBackground 内期望 1 个 +0x160 锚, 实得 {len(anchors)}")

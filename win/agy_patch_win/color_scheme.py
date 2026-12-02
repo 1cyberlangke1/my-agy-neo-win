@@ -16,7 +16,7 @@ import capstone
 from .base import (
     PatchError,
     _IMAGE_BASE,
-    _find_or_create_cave,
+    _ensure_leaf_section,
 )
 
 # v18 Dark/Light 通知的 interface type descriptor 内容签名(24B, 从 leaf lea 实际指向的 fo 起取)。
@@ -30,6 +30,7 @@ _TYPE2_SIG = bytes.fromhex(
 )
 # leaf 长度(与 v18 一致: 54B 有效指令)。
 _LEAF_LEN = 54
+_LEAF_SLOT = 0x400          # .agi49h 段内偏移(color-scheme leaf)
 _ANCHOR = bytes.fromhex("4889d84889cbc9c3")  # mov rax,rbx; mov rbx,rcx; leave;ret
 
 
@@ -94,13 +95,11 @@ def resolve_color_scheme(
 
     # 3) leaf 落点: 复用 tool_marks 的幂等 cave 定位(apply 前后同一位置), 从 +0x10 起 16B 对齐。
     #    _find_or_create_cave: 未补丁找 CC 洞首, 已补丁找已写入的 9B 字形 blob -> 都返回洞首。
-    cave_start = _find_or_create_cave(data)
-    ts = next(s for s in secs if s.name == ".text")
-    hi = ts.raw_ptr + ts.raw_size
-    leaf_fo = (cave_start + 0x10) & ~0xF
-    if leaf_fo + _LEAF_LEN > hi:
-        raise PatchError("[#47] .text 尾洞放不下 leaf")
-    leaf_va = _IMAGE_BASE + pe_backend.file_off_to_rva(secs, leaf_fo)
+    # v1.5.21: .text 尾部 CC 洞从 346B 缩到 58B, 放不下 54B leaf -> 改用 .agi49h 追加段(+0x400).
+    leaf_raw, leaf_rva, _leaf_hdr = _ensure_leaf_section(data)
+    leaf_fo = leaf_raw + _LEAF_SLOT
+    leaf_va = _IMAGE_BASE + leaf_rva + _LEAF_SLOT   # _ensure_leaf_section 返回的是 RVA
+
 
     # 4) 回跳锚: translateInputEvent 内找 stock(mov rax,rbx;mov rbx,rcx;leave;ret)
     #    或已补丁(jmp rel32 -> leaf_va + NOP) 两种形态, 都能定位 join_fo(幂等)。
@@ -157,7 +156,7 @@ def resolve_color_scheme(
 
     # 7) 幂等校验: 当前字节必须是 stock(原 mov rax,rbx... + 全 CC) 或已补丁形态。
     cur_leaf = bytes(data[leaf_fo : leaf_fo + _LEAF_LEN])
-    if cur_leaf not in (b"\xcc" * _LEAF_LEN, bytes(leaf)):
+    if cur_leaf != bytes(leaf) and any(b not in (0xCC, 0x00) for b in cur_leaf):   # EOF 之外读出来是空/零
         raise PatchError(f"[#47] leaf 落点字节漂移@{hex(leaf_fo)}: {cur_leaf.hex()[:40]}")
     cur_red = bytes(data[join_fo : join_fo + len(redirect)])
     if cur_red not in (_ANCHOR[: len(redirect)], redirect):

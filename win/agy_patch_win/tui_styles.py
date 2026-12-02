@@ -533,31 +533,123 @@ def _resolve_site_palette(data: bytes, funcs: dict[str, tuple[int, int]]) -> lis
         out.append(({"id": sid, "domain": "palette-typography", "note": note}, at, patched))
 
     # #12: 五项拷贝里 palette[+0x20] 的落点改成写零(自备 pxor, 不依赖 xmm15 当时的取值)
-    pair("palette_accent_nil_12", 0x4EB, 10, "440f107220440f117120",
-         bytes.fromhex("660fefc9") + bytes.fromhex("0f114920") + b"\x90\x90",
+    # v1.5.21: 落点偏移(+2B)与目标寄存器(rcx->rax)都漂了 -> 按内容找, 并按实际 dest 编码 movups
+    s12_old = bytes.fromhex("440f107220440f117120")     # movups xmm6,[rdx+0x20]; movups [rcx+0x20],xmm6
+    s12_new = bytes.fromhex("440f107220440f117020")     # 同上, dest = [rax+0x20]
+    s12_hits = [k for k in range(rs + 0x480, min(rs_end - 10, rs + 0x560))
+                if bytes(data[k:k + 10]) in (s12_old, s12_new)]
+    if len(s12_hits) != 1:
+        # 已补丁形态: pxor xmm1,xmm1 ; movups [dest+0x20],xmm1 ; 2×nop (modrm 在 +6)
+        pat12 = [k for k in range(rs + 0x480, min(rs_end - 10, rs + 0x560))
+                 if bytes(data[k:k + 4]) == bytes.fromhex("660fefc9")
+                 and bytes(data[k + 4:k + 6]) == bytes.fromhex("0f11")
+                 and data[k + 7] == 0x20 and bytes(data[k + 8:k + 10]) == b"\x90\x90"]
+        if len(pat12) != 1:
+            raise PatchError(f"[palette] palette_accent_nil_12 落点命中 {len(s12_hits)} 处, "
+                             f"已补丁形态 {len(pat12)} 处")
+        s12_hits = pat12
+    s12_at = s12_hits[0]
+    # stock: 第二条 movups 的 modrm 在 +8; 已补丁: 在 +6
+    s12_dest_modrm = (data[s12_at + 6]
+                      if bytes(data[s12_at:s12_at + 4]) == bytes.fromhex("660fefc9")
+                      else data[s12_at + 8])
+    s12_patch = (bytes.fromhex("660fefc9")
+                 + bytes([0x0F, 0x11, s12_dest_modrm, 0x20]) + b"\x90\x90")
+    pair("palette_accent_nil_12", s12_at - rs, 10, bytes(data[s12_at:s12_at + 10]).hex(),
+         s12_patch,
          "#12: palette[+0x20](Spinner shimmer / TUI Selector) 拷贝时写零 => nil(Primary Fg)")
 
-    # #13: UserPrompt 的前景 set 直接跳过(守卫 `je +4` 变 `jmp` 越过整个 set; 不动 #21 的识别用 mov)
-    pair("user_prompt_fg_nil_13", 0x81B, 2, "7404",
+    # ---- #13/#19/#20 -------------------------------------------------------
+    # 不再写死函数内偏移: 先枚举 resolveStyles 里所有「样式色块」, 再按 palette 槽位
+    # 的相对顺序挑。x64 每个样式块都是同一形状(8B 步长与 v1.5.20 一致, 只是基址漂了):
+    #   +0x00 mov  rcx,[rsp+BASE+0x10k]     (iface 类型)
+    #   +0x08 test rcx,rcx
+    #   +0x0B je   +4                       (nil => 跳过 set)
+    #   +0x0D mov  rcx,[rcx+8]              (itab -> 具体类型)
+    #   +0x11 mov  rdi,[rsp+BASE+0x10k+8]   (iface 数据)
+    #   +0x19 lea  rax,[rsp+..] / +0x20 mov ebx,0x400 / +0x26 call style.set
+    # 上游(macOS tui_styles.py)同样是「UserPrompt 之后第一个 ToolName, ToolName 之后
+    # 第一个 ToolArgs」的相对顺序; 这里换算成字节窗口等价实现。
+    blocks: list[tuple[int, int]] = []          # (函数内偏移, palette 槽位绝对 disp)
+    k = rs
+    while k < rs_end - 24:
+        if (data[k : k + 4] == b"\x48\x8b\x8c\x24"
+                and data[k + 8 : k + 11] == b"\x48\x85\xc9"
+                and data[k + 13 : k + 17] == b"\x48\x8b\x49\x08"
+                and data[k + 17 : k + 21] == b"\x48\x8b\xbc\x24"):
+            slot = struct.unpack_from("<i", data, k + 4)[0]
+            dat = struct.unpack_from("<i", data, k + 21)[0]
+            if dat == slot + 8:
+                blocks.append((k - rs, slot))
+        k += 1
+    if not blocks:
+        raise PatchError("[palette] resolveStyles 里找不到任何样式色块")
+    pal_base = min(slot for _, slot in blocks)
+
+    # #13: UserPrompt = palette[+0x40] 的第一处加载(拷贝循环之后的第一个)
+    up_hits = [o for o, slot in blocks if slot == pal_base + 0x40]
+    if not up_hits:
+        raise PatchError(f"[palette] 找不到 UserPrompt 色块(slot 0x{pal_base + 0x40:x})")
+    up_off = up_hits[0]
+    if bytes(data[rs + up_off + 0x26 : rs + up_off + 0x27]) != b"\xe8":
+        raise PatchError(f"[palette] UserPrompt 块的 call 不在 +0x26: "
+                         f"{bytes(data[rs + up_off : rs + up_off + 0x2B]).hex()}")
+    pair("user_prompt_fg_nil_13", up_off + 0x0B, 2, "7404",
          b"\xeb\x1e",
          "#13: UserPrompt 前景不设色(nil => Primary Fg), 背景仍由 #21 负责")
 
-    # #19: ToolName 读 palette[+0xD0] -> palette[+0x10]
-    pair("tool_name_color_19_typ", 0x92E, 8, "488b8c2458110500",
-         bytes.fromhex("488b8c2498100500"),
+    # #19: ToolName = UserPrompt 之后(窗口 +0x180 内)第一个 palette[+0xD0];
+    #      已补丁形态读的是 palette[+0x10], 同样接受 => 幂等
+    s19_hits = [
+        o for o, slot in blocks
+        if slot in (pal_base + 0xD0, pal_base + 0x10) and up_off < o <= up_off + 0x180
+    ]
+    if not s19_hits:
+        raise PatchError("[palette] 找不到 ToolName 色块")
+    s19_off = s19_hits[0]
+    pair("tool_name_color_19_typ", s19_off, 8,
+         (b"\x48\x8b\x8c\x24" + struct.pack("<i", pal_base + 0xD0)).hex(),
+         b"\x48\x8b\x8c\x24" + struct.pack("<i", pal_base + 0x10),
          "#19: ToolName 颜色类型槽 +0xD0 -> +0x10(无色 Bold)")
-    pair("tool_name_color_19_dat", 0x93F, 8, "488bbc2460110500",
-         bytes.fromhex("488bbc24a0100500"),
+    pair("tool_name_color_19_dat", s19_off + 0x11, 8,
+         (b"\x48\x8b\xbc\x24" + struct.pack("<i", pal_base + 0xD8)).hex(),
+         b"\x48\x8b\xbc\x24" + struct.pack("<i", pal_base + 0x18),
          "#19: ToolName 颜色数据槽 +0xD0 -> +0x10")
 
-    # #20: ToolArgs 用原生 Faint(借用 Bold 那套 bool 类型与 true 指针)
+    # #20: ToolArgs = ToolName 之后(窗口 +0x80..+0x180)第一个 palette[+0x120]
+    win_lo = rs + s19_off + 0x80
+    win_hi = rs + s19_off + 0x180
+    s20_off = None
+    for o, slot in blocks:
+        if win_lo <= rs + o <= win_hi and slot == pal_base + 0x120:
+            s20_off = o
+            break
+    if s20_off is None:
+        # 已补丁: 类型装载已换成 `lea rcx,[bool]; nop`, 块形状不再成立 -> 认补丁后签名
+        pos = win_lo
+        while pos < win_hi - 20:
+            i = data.find(b"\x48\x8d\x0d", pos, win_hi - 20)
+            if i < 0:
+                break
+            if (data[i + 7] == 0x90
+                    and data[i + 8 : i + 11] == b"\x48\x85\xc9"
+                    and data[i + 11 : i + 13] == b"\x74\x04"
+                    and data[i + 13 : i + 17] == b"\x90" * 4
+                    and data[i + 17 : i + 20] == b"\x48\x8d\x3d"):
+                s20_off = i - rs
+                break
+            pos = i + 1
+    if s20_off is None:
+        raise PatchError("[palette] 找不到 ToolArgs 色块")
+
+    # 借用 Bold 那套 bool 类型与 true 指针(原生 Faint)
     bold = data.find(bytes.fromhex("bb01000000488d0d"), rs, rs_end)
     if bold < 0:
         raise PatchError("[palette] 找不到 Bold 的 bool 类型装载块")
     bool_at = bold + 5
-    bool_rva = rva(bool_at) + 7 + struct.unpack_from("<i", data, bool_at + 3)[0]
     if data[bool_at : bool_at + 3] != b"\x48\x8d\x0d":
         raise PatchError("[palette] bool 类型 lea 形态不符")
+    bool_rva = rva(bool_at) + 7 + struct.unpack_from("<i", data, bool_at + 3)[0]
     true_at = bold + 12
     if data[true_at : true_at + 3] != b"\x48\x8d\x3d":
         raise PatchError("[palette] true 指针 lea 形态不符")
@@ -566,15 +658,20 @@ def _resolve_site_palette(data: bytes, funcs: dict[str, tuple[int, int]]) -> lis
     if true_fo is None or data[true_fo : true_fo + 1] != b"\x01":
         raise PatchError("[palette] true 指针不是 1")
 
-    lea_bool = b"\x48\x8d\x0d" + struct.pack("<i", bool_rva - (rva(rs + 0xA4E) + 7))
-    lea_true = b"\x48\x8d\x3d" + struct.pack("<i", true_rva - (rva(rs + 0xA5F) + 7))
-    pair("tool_args_faint_20_typ", 0xA4E, 8, "488b8c24a8110500", lea_bool + b"\x90",
+    s20_fo = rs + s20_off
+    lea_bool = b"\x48\x8d\x0d" + struct.pack("<i", bool_rva - (rva(s20_fo) + 7))
+    lea_true = b"\x48\x8d\x3d" + struct.pack("<i", true_rva - (rva(s20_fo + 0x11) + 7))
+    pair("tool_args_faint_20_typ", s20_off, 8,
+         (b"\x48\x8b\x8c\x24" + struct.pack("<i", pal_base + 0x120)).hex(),
+         lea_bool + b"\x90",
          "#20: ToolArgs 的颜色类型 -> bool 类型(Faint)")
-    pair("tool_args_faint_20_deref", 0xA5B, 4, "488b4908", b"\x90" * 4,
+    pair("tool_args_faint_20_deref", s20_off + 0x0D, 4, "488b4908", b"\x90" * 4,
          "#20: 去掉 iface->itab 的 `[rcx+8]` 取具体类型(bool 类型直接用)")
-    pair("tool_args_faint_20_dat", 0xA5F, 8, "488bbc24b0110500", lea_true + b"\x90",
+    pair("tool_args_faint_20_dat", s20_off + 0x11, 8,
+         (b"\x48\x8b\xbc\x24" + struct.pack("<i", pal_base + 0x128)).hex(),
+         lea_true + b"\x90",
          "#20: ToolArgs 的颜色数据 -> true")
-    pair("tool_args_faint_20_key", 0xA6F, 5, "bb00040000", b"\xbb\x20\x00\x00\x00",
+    pair("tool_args_faint_20_key", s20_off + 0x21, 5, "bb00040000", b"\xbb\x20\x00\x00\x00",
          "#20: ToolArgs 的 key 0x400(fg) -> 0x20(faint; 与上游 fold_lipgloss_copy_x5_x4(0x20) 一致)")
 
     return out
@@ -858,63 +955,79 @@ def _resolve_site17(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
 
     leaf_raw, leaf_va, _hdr = _ensure_leaf_section(data)
     stub_rva = leaf_va + 0x390
-    if leaf_raw + 0x390 + 37 > leaf_raw + 0x400:
+    stub_len = 45
+    if leaf_raw + 0x390 + stub_len > leaf_raw + 0x400:
         raise PatchError("[#17] .agi49h 0x390 起放不下桩")
-    cur_stub = bytes(data[leaf_raw + 0x390 : leaf_raw + 0x390 + 37])
+    cur_stub = bytes(data[leaf_raw + 0x390 : leaf_raw + 0x390 + stub_len])
 
-    anchor = bytes.fromhex("4883fb080f8f")            # cmp rbx,8; jg rel32 (函数内唯一)
-    hits = [k for k in range(f0, min(f1, f0 + 0x100)) if bytes(data[k : k + 6]) == anchor]
-    hook_fo = f0 + 0x40
-    jg_rva = None
-    if not hits:
-        # 已补丁形态: call rel32 -> .agi49h+0x390 + 5×90, 必须恰好落在 +0x40;
-        # jg 目标从桩自身的 jg rel32 反推(hook 处已是 nop)。
-        patched_probe = bytes(data[hook_fo : hook_fo + 10])
-        red_rva0 = pe_backend.file_off_to_rva(secs, hook_fo)
-        ok = False
-        if len(patched_probe) == 10 and patched_probe[0] == 0xE8 and patched_probe[5:] == b"\x90" * 5:
-            rel = struct.unpack_from("<i", patched_probe, 1)[0]
-            ok = red_rva0 + 5 + rel == stub_rva
-        if not ok:
-            raise PatchError("#17 已补丁形态的 redirect 不在预期位置(glamourStyle+0x40)")
-        if len(cur_stub) == 37 and cur_stub[4:6] == b"\x0f\x8f":
-            jg_rva = stub_rva + 10 + struct.unpack_from("<i", cur_stub, 6)[0]
-        else:
-            raise PatchError("#17 已补丁形态的桩内容异常: .agi49h+0x390")
+    # 参数块在栈上的位置 = 帧大小 + 0x18; 以 v1.5.20(帧 0x38, 基准槽位 0x120/0x70)为基准
+    # 按帧增长量整体平移, 这样 v1.5.21(帧 0x4f8) 的槽位自动变成 0x5e0/0x530。
+    frame = None
+    for k in range(f0, min(f1, f0 + 0x40) - 7):
+        if data[k : k + 3] == b"\x48\x81\xec":            # sub rsp, imm32
+            frame = struct.unpack_from("<I", data, k + 3)[0]
+            break
+    if frame is None:
+        raise PatchError("#17 glamourStyle 找不到 `sub rsp, imm32`")
+    delta = frame - 0x38
+    src1, src2 = 0x120 + delta, 0x128 + delta             # palette+0xD0 接口 (itab, data)
+    dst1, dst2 = 0x70 + delta, 0x78 + delta               # palette+0x20 接口 (itab, data)
+
+    # 锚: mov rdx,rax ; xor eax,eax ; rep stosq ; cmp rbx,8   (v1.5.21 起紧随的是 jne,
+    # v1.5.20 是 jg —— 都把 12B 窗口让给 call, 条件分支留在原处, 由桩重放 cmp 提供标志)
+    anchor = bytes.fromhex("4889c231c0f348ab4883fb08")
+    hits = [k for k in range(f0, min(f1, f0 + 0x100) - 12)
+            if bytes(data[k : k + 12]) == anchor]
+    call_hits = []
+    for k in range(f0, min(f1, f0 + 0x100) - 5):
+        if data[k] == 0xE8:
+            rel = struct.unpack_from("<i", data, k + 1)[0]
+            if pe_backend.file_off_to_rva(secs, k) + 5 + rel == stub_rva:
+                call_hits.append(k)
+    if hits:
+        if len(hits) != 1:
+            raise PatchError(f"#17 锚点命中 {len(hits)} 处: {[hex(h) for h in hits]}")
+        hook_fo = hits[0]
+    elif call_hits:
+        if len(call_hits) != 1:
+            raise PatchError(f"#17 已补丁形态 call 命中 {len(call_hits)} 处: {[hex(h) for h in call_hits]}")
+        hook_fo = call_hits[0]
     else:
-        if len(hits) != 1 or hits[0] != hook_fo:
-            raise PatchError(f"#17 cmp rbx,8; jg 锚点异常: {[hex(h) for h in hits]}")
-        jg_target = struct.unpack_from("<i", data, hook_fo + 6)[0]
-        jg_rva = pe_backend.file_off_to_rva(secs, hook_fo) + 10 + jg_target
+        raise PatchError("#17 glamourStyle 里既找不到 stock 锚点, 也找不到指向桩的 call")
 
-    # 桩: 重放 cmp rbx,8; jg <tokyo 分支>; 把 palette+0xD0 接口(itab,data)拷到 palette+0x20; ret
-    #   rsp' = call 后 = (rbp-0x38)-8 => args(rbp+0x10) = rsp'+0x50
+    # 桩: 重放被覆盖的 12B(mov rdx,rax / xor eax,eax / rep stosq / cmp rbx,8),
+    #     再把 palette+0xD0 接口拷到 palette+0x20, ret。返回后执行原地的 `jne/jg`,
+    #     标志由桩末尾的 cmp 提供; mov 系列不改标志, 因此条件分支照原样生效。
+    #   rsp' = call 后 = (rbp-frame)-8 ; 参数块(rbp+0x10) = rsp' + (frame+0x18)
     blk = _X64Block(stub_rva)
-    blk.raw(bytes.fromhex("4883fb08"))                            # cmp rbx,8 (重放)
-    blk.raw(b"\x0f\x8f" + struct.pack("<i", jg_rva - (stub_rva + 10)))  # jg <tokyo 分支>
-    blk.raw(bytes.fromhex("488b842420010000"))                    # mov rax,[rsp+0x120] (palette+0xD0 itab)
-    blk.raw(bytes.fromhex("4889442470"))                          # mov [rsp+0x70],rax  (palette+0x20 itab)
-    blk.raw(bytes.fromhex("488b842428010000"))                    # mov rax,[rsp+0x128] (palette+0xD8 data)
-    blk.raw(bytes.fromhex("4889442478"))                          # mov [rsp+0x78],rax  (palette+0x20 data)
-    blk.raw(b"\xc3")                                              # ret
+    blk.raw(bytes.fromhex("4889c2"))                                        # mov rdx,rax
+    blk.raw(bytes.fromhex("31c0"))                                          # xor eax,eax
+    blk.raw(bytes.fromhex("f348ab"))                                        # rep stosq
+    blk.raw(bytes.fromhex("4883fb08"))                                      # cmp rbx,8
+    blk.raw(b"\x48\x8b\x84\x24" + struct.pack("<I", src1))                  # mov rax,[rsp+src1]
+    blk.raw(b"\x48\x89\x84\x24" + struct.pack("<I", dst1))                  # mov [rsp+dst1],rax
+    blk.raw(b"\x48\x8b\x84\x24" + struct.pack("<I", src2))                  # mov rax,[rsp+src2]
+    blk.raw(b"\x48\x89\x84\x24" + struct.pack("<I", dst2))                  # mov [rsp+dst2],rax
+    blk.raw(b"\xc3")                                                        # ret
     stub = blk.build()
-    if len(stub) > 37:
-        raise PatchError(f"[#17] 桩超长: {len(stub)}B")
+    if len(stub) > stub_len:
+        raise PatchError(f"[#17] 桩超长: {len(stub)}B > {stub_len}B")
 
     red_rva = pe_backend.file_off_to_rva(secs, hook_fo)
-    patched = b"\xe8" + struct.pack("<i", stub_rva - (red_rva + 5)) + b"\x90" * 5
-    cur = bytes(data[hook_fo : hook_fo + 10])
-    if cur != bytes.fromhex("4883fb080f8fa6020000") and cur != patched:
+    patched = b"\xe8" + struct.pack("<i", stub_rva - (red_rva + 5)) + b"\x90" * 7
+    cur = bytes(data[hook_fo : hook_fo + 12])
+    if cur != anchor and cur != patched:
         raise PatchError(f"#17 hook 字节不符@{hex(hook_fo)}: {cur.hex()}")
-    if cur_stub not in (stub, b"\xcc" * 37, b"\x00" * 37, b""):
+    if cur_stub not in (stub, b"\xcc" * stub_len, b"\x00" * stub_len, b""):
         raise PatchError(f"#17 stub 位置被占用@.agi49h+0x390: {cur_stub.hex()}")
 
     return [
         ({"id": "code_color_stub_17", "domain": "tui-styles",
-          "note": "#17 Code.Color 桩: 重放 cmp/jg + 参数副本 palette+0x20 <- palette+0xD0 (37B, .agi49h+0x390)"},
+          "note": "#17 Code.Color 桩: 重放 mov rdx,rax/xor/rep stosq/cmp + 参数副本 "
+                  "palette+0x20 <- palette+0xD0 (45B, .agi49h+0x390)"},
          leaf_raw + 0x390, stub),
         ({"id": "code_color_redirect_17", "domain": "tui-styles",
-          "note": "#17 glamourStyle+0x40 (cmp rbx,8; jg, rax 死点) -> call stub + 5nop"},
+          "note": "#17 glamourStyle prologue 12B(mov rdx,rax;xor;rep stosq;cmp rbx,8) -> call stub + 7nop"},
          hook_fo, patched),
     ]
 def _resolve_site24(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:

@@ -81,8 +81,8 @@ def _resolve_site49k(data: bytes, funcs: dict[str, tuple[int, int]],
     if len(decos) != 1:
         raise PatchError(f"[{cfg['id']}] pendingLineView 里 pendingDecoration 调用 {len(decos)} 处(期望1)")
     deco_call = decos[0]
-    # v1.5.20: call pendingDecoration 后跟 4B `0f1f4000` nop, 故 +9(v18 为 +5)。
-    region_fo = deco_call + 9
+    # v1.5.20: call 后跟 4B `0f1f4000` nop -> +9; v1.5.21 没有 nop -> +5。两种都认。
+    region_fo = deco_call + (9 if bytes(data[deco_call + 5:deco_call + 9]) == bytes.fromhex("0f1f4000") else 5)
     pos_cmp = _S49K_LEA_OFF + 7 + len(_S49K_MOV_LINE)
     pos_je = pos_cmp + 9
     pos_jmp = pos_je + 2
@@ -194,6 +194,7 @@ def _resolve_site49k(data: bytes, funcs: dict[str, tuple[int, int]],
         raise PatchError(f"[{cfg['id']}] populateLayout 里找不到 (m.hidden == 0) 的置位")
 
     add_fo = None
+    extra_stub = None
     for idx in range(flag_at, len(body) - 1):
         ins = body[idx][1]
         want = (ins.mnemonic == "add" and ins.op_str == "rcx, rdx") or (
@@ -205,37 +206,77 @@ def _resolve_site49k(data: bytes, funcs: dict[str, tuple[int, int]],
             add_fo = body[idx][0]
             break
     if add_fo is None:
+        # 已补丁(v1.5.21 cave 路径): 相加已被本站点改成 `jmp .agi49h+0x540`
+        _fr, _fv, _fh = _ensure_leaf_section(data)
+        _tgt = _fv + 0x540
+        for k in range(pl0, pl1 - 5):
+            if (data[k] == 0xE9
+                    and pe_backend.file_off_to_rva(secs, k) + 5
+                    + struct.unpack_from("<i", data, k + 1)[0] == _tgt):
+                add_fo = k
+                break
+    if add_fo is None:
         raise PatchError(f"[{cfg['id']}] populateLayout 里找不到待办行预留的相加")
 
-    seq = _disasm_at(data, add_fo, min(pl1, add_fo + 0x20))
-    mov_len = seq[1][1].size
-    if seq[0][1].mnemonic == "lea":
-        # 已补丁: lea(4) + mov + 2×NOP, 与原区段等长(幂等)。
-        reserve_len = seq[0][1].size + mov_len + 2
-        if bytes(data[add_fo + seq[0][1].size + mov_len : add_fo + reserve_len]) != b"\x90\x90":
-            raise PatchError(f"[{cfg['id']}] 已补丁区段末尾不是 NOP@{hex(add_fo)}")
-        reserve_patch = bytes(data[add_fo : add_fo + reserve_len])
+    if data[add_fo] == 0xE9:
+        # 已补丁形态(cave 路径): jmp(5) + 6xNOP, 原样回放
+        reserve_len = 11
+        if bytes(data[add_fo + 5 : add_fo + 11]) != b"\x90" * 6:
+            raise PatchError(f"[{cfg['id']}] 预留行桩后不是 6xNOP@{hex(add_fo)}")
+        reserve_patch = bytes(data[add_fo : add_fo + 11])
     else:
-        grow = 4 - seq[0][1].size                     # lea 比 add 长 1 字节
-        pad_insn = seq[2][1] if len(seq) > 2 else None
-        if pad_insn is None or pad_insn.mnemonic != "nop" or pad_insn.size < grow:
-            raise PatchError(f"[{cfg['id']}] 预留行补丁变长 {grow}B, 但后面不是足够长的 nop")
-        reserve_len = seq[0][1].size + mov_len + pad_insn.size
-        reserve_patch = (
-            b"\x48\x8d\x0c\x4a"                       # lea rcx,[rdx+rcx*2]
-            + bytes(data[add_fo + seq[0][1].size : add_fo + seq[0][1].size + mov_len])
-            + b"\x90" * (pad_insn.size - grow)
-        )
+        seq = _disasm_at(data, add_fo, min(pl1, add_fo + 0x20))
+        mov_len = seq[1][1].size
+        if seq[0][1].mnemonic == "lea":
+            # 已补丁: lea(4) + mov + 2×NOP, 与原区段等长(幂等)。
+            reserve_len = seq[0][1].size + mov_len + 2
+            if bytes(data[add_fo + seq[0][1].size + mov_len : add_fo + reserve_len]) != b"\x90\x90":
+                raise PatchError(f"[{cfg['id']}] 已补丁区段末尾不是 NOP@{hex(add_fo)}")
+            reserve_patch = bytes(data[add_fo : add_fo + reserve_len])
+        else:
+            grow = 4 - seq[0][1].size                     # lea 比 add 长 1 字节
+            pad_insn = seq[2][1] if len(seq) > 2 else None
+            if pad_insn is not None and pad_insn.mnemonic == "nop" and pad_insn.size >= grow:
+                reserve_len = seq[0][1].size + mov_len + pad_insn.size
+                reserve_patch = (
+                    b"\x48\x8d\x0c\x4a"                       # lea rcx,[rdx+rcx*2]
+                    + bytes(data[add_fo + seq[0][1].size : add_fo + seq[0][1].size + mov_len])
+                    + b"\x90" * (pad_insn.size - grow)
+                )
+            else:
+                # v1.5.21: add 后面直接是 call, 没有 nop 可用 -> add+mov 整段改跳 .agi49h 桩
+                mv = seq[1][1]
+                if mv.mnemonic != "mov" or not mv.op_str.startswith("qword ptr [rsp"):
+                    raise PatchError(f"[{cfg['id']}] 预留行后不是 `mov [rsp+X],rcx`: {mv.op_str}")
+                slot = mv.operands[0].mem.disp
+                cover = seq[0][1].size + mov_len           # 被覆盖的字节数(add + mov)
+                _lf_raw, _lf_rva, _lf_hdr = _ensure_leaf_section(data)
+                stub_rva = _lf_rva + 0x540
+                add_rva = pe_backend.file_off_to_rva(secs, add_fo)
+                stub = (
+                    b"\x48\x8d\x0c\x4a"                       # lea rcx,[rdx+rcx*2]
+                    + b"\x48\x89\x8c\x24" + struct.pack("<I", slot)   # mov [rsp+slot],rcx
+                    + b"\xe9" + struct.pack("<i", add_rva + cover - (stub_rva + 17))
+                )
+                if len(stub) != 17:
+                    raise PatchError(f"[{cfg['id']}] 预留行桩长度 {len(stub)} != 17")
+                reserve_len = cover
+                reserve_patch = x64codec.jmp_rel32(add_rva + _IMAGE_BASE, stub_rva + _IMAGE_BASE) + b"\x90" * (cover - 5)
+                out_stub = ({"id": "site49j_reserve_stub", "domain": cfg.get("domain", ""),
+                             "note": "populateLayout 待办行预留翻倍桩(lea+mov+jmp), .agi49h+0x540"},
+                            _lf_raw + 0x540, stub)
+                extra_stub = out_stub
     if len(reserve_patch) != reserve_len:
         raise PatchError(f"[{cfg['id']}] 预留行补丁长度 {len(reserve_patch)} != {reserve_len}")
 
-    return [
+    head = [
         ({"id": cfg["id"], "domain": cfg.get("domain", ""), "note": cfg.get("note", "")},
          region_fo, tail_patch),
         ({"id": p["reserve_id"], "domain": cfg.get("domain", ""),
           "note": p.get("reserve_note", "")},
          add_fo, reserve_patch),
     ]
+    return head + ([] if extra_stub is None else [extra_stub])
 def _resolve_site49(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
     """#49a/#49b/#49c/#49e/#49f: 会呼吸的 Gemini 星 + 色带 + 待办行按万圣节主题上色。
 
@@ -349,12 +390,32 @@ def _resolve_site49(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     if "renderPendingLight" not in funcs or "halloweenInit0" not in funcs:
         raise PatchError("[site49] 缺少 renderPendingLight / halloween.init.0")
     rp_lo, rp_hi = funcs["renderPendingLight"]
-    gate_stock = bytes.fromhex("4d85ff7422")          # test r15,r15; je stock
+    # v1.5.20: `test r15,r15; je`(4d 85 ff 74 22) ; v1.5.21: `test rsi,rsi; je`(48 85 f6 74 2d)
+    gate_stock = bytes.fromhex("4d85ff7422")
+    gate_alt = bytes.fromhex("4885f6742d")
     gate_hits = find_all(gate_stock, rp_lo, rp_hi)
+    itab_lea = bytes.fromhex("4c8d3d")                 # lea r15,[rip+itab]
+    val_lea = bytes.fromhex("488d15")                  # lea rdx,[rip+value]
+    if not gate_hits:
+        gate_hits = find_all(gate_alt, rp_lo, rp_hi)
+        itab_lea = bytes.fromhex("488d35")             # lea rsi,[rip+itab]
+        val_lea = bytes.fromhex("4c8d05")              # lea r8,[rip+value]
     if len(gate_hits) == 1:
         gate_fo = gate_hits[0]
-    elif not gate_hits and data[rp_lo + 0x36E] == 0xE9:
-        gate_fo = rp_lo + 0x36E
+    elif not gate_hits:
+        # 已补丁: 门里的 jmp 指向 .agi49h 里的桩(v1.5.21 起桩在追加段, 不写死 +0x36E)
+        _lr, _lv, _lh = _ensure_leaf_section(data)
+        cands = [k for k in range(rp_lo, rp_hi - 5)
+                 if data[k] == 0xE9
+                 and _lv <= rva(k) + 5 + struct.unpack_from("<i", data, k + 1)[0] < _lv + 0x800]
+        if len(cands) != 1:
+            raise PatchError(f"[site49] 已补丁形态下主题门 jmp 命中 {len(cands)} 处")
+        gate_fo = cands[0]
+        # 桩里的两条 lea 形式各版本寄存器不同 -> 按实际字节取
+        s_rva0 = rva(gate_fo) + 5 + struct.unpack_from("<i", data, gate_fo + 1)[0]
+        stub0 = _lr + (s_rva0 - _lv)
+        itab_lea = bytes(data[stub0 : stub0 + 3])
+        val_lea = bytes(data[stub0 + 7 : stub0 + 10])
     else:
         raise PatchError(f"[site49] renderPendingLight 主题门命中 {len(gate_hits)} 处")
 
@@ -370,16 +431,19 @@ def _resolve_site49(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     if itab_va is None or value_va is None:
         raise PatchError("[site49] halloween.init.0 里找不到 theme.Register 的 (itab, 值)")
 
+    # v1.5.21: 函数尾 INT3 填充只剩 58B(全 .text), 桩统一落 .agi49h 追加段 +0x520
+    _lf_raw, _lf_rva, _lf_hdr = _ensure_leaf_section(data)
     if data[gate_fo] == 0xE9:
-        # 已补丁: 门里的 jmp 直接指出桩位置(填充已被桩占用, 不能再靠 INT3 找)
-        stub_fo = gate_fo + 5 + struct.unpack_from("<i", data, gate_fo + 1)[0]
-        if not rp_hi - 0x100 <= stub_fo < rp_hi:
-            raise PatchError(f"[site49] 门里的桩位置越界: {hex(stub_fo)}")
+        # 已补丁: 门里的 jmp 直接指出桩位置
+        s_rva = rva(gate_fo) + 5 + struct.unpack_from("<i", data, gate_fo + 1)[0]
+        if not _lf_rva <= s_rva < _lf_rva + 0x800:
+            raise PatchError(f"[site49] 门里的桩位置越界: rva=0x{s_rva:x}")
+        stub_fo = _lf_raw + (s_rva - _lf_rva)
     else:
-        stub_fo = _find_fn_padding(data, rp_hi, 19)
-    s_rva = rva(stub_fo)
-    stub_patch = (b"\x4c\x8d\x3d" + struct.pack("<i", itab_va - IB - (s_rva + 7))   # lea r15,[rip+itab]
-                  + b"\x48\x8d\x15" + struct.pack("<i", value_va - IB - (s_rva + 14))  # lea rdx,[rip+&值]
+        s_rva = _lf_rva + 0x520
+        stub_fo = _lf_raw + 0x520
+    stub_patch = (itab_lea + struct.pack("<i", itab_va - IB - (s_rva + 7))   # lea <itab 寄存器>,[rip+itab]
+                  + val_lea + struct.pack("<i", value_va - IB - (s_rva + 14))  # lea <值寄存器>,[rip+&值]
                   + b"\xe9" + struct.pack("<i", rva(gate_fo) + 5 - (s_rva + 19)))
     if data[gate_fo] == 0xE9 and bytes(data[stub_fo:stub_fo + 19]) != stub_patch:
         raise PatchError(f"[site49] 已补丁的桩字节与重算不一致@{hex(stub_fo)}")
@@ -444,25 +508,41 @@ def _resolve_site49h(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tup
     rgba_type_va = rgbs.pop()
 
     # 2. stock 的 DimFg 块: mov rcx,[rsp+0xec8] ... mov rdi,[rsp+0xed0](整 28B)
-    stock = bytes.fromhex("488b8c24c80e0000" + "0f1f00" + "4885c9" + "7404"
-                          "488b4908" + "488bbc24d00e0000")
+    # v1.5.20 写死整块(含 rsp+0xec8/0xed0); v1.5.21 栈偏移会变 -> 只认核心
+    #   nop ; test rcx,rcx ; je +4 ; mov rcx,[rcx+8]   , 前后各补 8B 的 mov
+    core = bytes.fromhex("4885c97404488b4908")      # test rcx,rcx ; je +4 ; mov rcx,[rcx+8]
     hits = []
     pos = la_lo
     while True:
-        i = data.find(stock, pos, la_hi)
+        i = data.find(core, pos, la_hi)
         if i < 0:
             break
         hits.append(i)
         pos = i + 1
-    if hits:
-        block_fo = hits[0]
-        if len(hits) != 1:
-            raise PatchError(f"[site49h] DimFg 块命中 {len(hits)} 处")
+    starts = []
+    for h in hits:
+        # 往前 16B 内找块首 `mov rcx,[rsp+imm32]`(nop 的编码长度各版本不同)
+        for b in range(h - 16, h - 3):
+            if bytes(data[b:b + 4]) == bytes.fromhex("488b8c24"):
+                starts.append((b, h))
+                break
+    if len(starts) == 1:
+        block_fo, core_at = starts[0]
+        stock = bytes(data[block_fo:core_at + len(core) + 8])
+    elif not hits:
+        # 已补丁: runningLightAt 内唯一一条跳到 .agi49h 的 jmp
+        _lr, _lv, _lh = _ensure_leaf_section(data)
+        cands = [
+            k for k in range(la_lo, la_hi - 5)
+            if data[k] == 0xE9
+            and _lv <= rva(k) + 5 + struct.unpack_from("<i", data, k + 1)[0] < _lv + 0x200
+        ]
+        if len(cands) != 1:
+            raise PatchError(f"[site49h] 已补丁形态下 jmp 命中 {len(cands)} 处(期望1)")
+        block_fo = cands[0]
+        stock = bytes(28)
     else:
-        # 已补丁: 块位置固定, 且第一个字节是 jmp
-        block_fo = la_lo + 0x475
-        if data[block_fo] != 0xE9:
-            raise PatchError("[site49h] 找不到 stock 的 DimFg 块, 也没有已补丁的 jmp")
+        raise PatchError(f"[site49h] DimFg 核心命中 {len(hits)} 处")
     back_rva = rva(block_fo) + len(stock)
 
     raw_off, leaf_rva, hdr_sites = _ensure_leaf_section(data)
@@ -512,13 +592,17 @@ def _resolve_site49h(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tup
 
     redirect = (b"\xe9" + struct.pack("<i", leaf_rva - (rva(block_fo) + 5))
                 + b"\x90" * (len(stock) - 5))
+    # 已补丁形态: 叶子里可能还留着上一轮的常量 -> 直接回放现有字节, 保证幂等
+    already = not hits
+    leaf_bytes = bytes(data[raw_off:raw_off + len(payload)]) if already else bytes(payload)
+    redirect_bytes = bytes(data[block_fo:block_fo + len(redirect)]) if already else redirect
     return hdr_sites + [
         ({"id": "site49h_stage_color_leaf", "domain": "palette-typography",
           "note": "叶子: 回合已走秒数 -> stage -> &rgba[stage](color.RGBA 类型, 蓝->紫->玫瑰)"},
-         raw_off, bytes(payload)),
+         raw_off, leaf_bytes),
         ({"id": "site49h_redirect", "domain": "palette-typography",
           "note": "runningLightAt 的 DimFg 基色块 -> 跳叶子(不再读 palette[+0x130])"},
-         block_fo, redirect),
+         block_fo, redirect_bytes),
     ]
 def _resolve_site56(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
     """#56a-#56b: 动词表落 halloween.paint 尾部, 取词 leaf 落 .agi49h, 拦截 activityCandidate 的标签路径。
@@ -556,8 +640,11 @@ def _resolve_site56(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     if 0x200 + 0x80 > 0x400:
         raise PatchError("[#56] leaf 空间不足")
 
-    anchor = bytes.fromhex("488b9a90c80500e8")        # mov rbx,[rdx+0x5c890]; call ... (v1.5.20 字段漂移)
-    hits = [k for k in range(ac_lo, ac_hi) if bytes(data[k : k + len(anchor)]) == anchor]
+    # v1.5.20 写死 [rdx+0x5c890]; v1.5.21 字段偏移漂了 -> 只认形状 `mov rbx,[rdx+imm32]; call`
+    hits = [
+        k for k in range(ac_lo, ac_hi - 9)
+        if bytes(data[k : k + 3]) == b"\x48\x8b\x9a" and data[k + 7] == 0xE8
+    ]
     if len(hits) == 1:
         redir_fo = hits[0]
         call_rel = struct.unpack_from("<i", data, redir_fo + 8)[0]
@@ -640,6 +727,7 @@ def _resolve_site50(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
         if sym not in funcs:
             raise PatchError(f"[#50] 缺少符号 {sym}")
     pv = funcs["pendingLineView"][0]
+    pv_end = funcs["pendingLineView"][1]
     fit = funcs["fitPendingLabel"][0]
     cl = funcs["compactingLabel"][0]
     since_fo = funcs["timeSince"][0]
@@ -648,8 +736,11 @@ def _resolve_site50(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     morestack = funcs["morestackNoctxt"][0] if "morestackNoctxt" in funcs else 0x95C60
 
     ell = "…".encode()
-    ro_lo = pe_backend.rva_to_file_off(secs, 0x46BA000) or 0
-    ell_fo = data.find(ell, ro_lo, ro_lo + 0x80000)
+    rd = next((s for s in secs if s.name == ".rdata"), None)
+    if rd is None:
+        raise PatchError("[#50] 找不到 .rdata 段")
+    # 1.5.21 起 .rdata 的 RVA 会变, 不能写死 0x46BA000 起扫 -> 改扫整段
+    ell_fo = data.find(ell, rd.raw_ptr, rd.raw_ptr + rd.raw_size)
     if ell_fo < 0:
         raise PatchError("[#50] .rdata 里找不到 …")
     ell_rva = rva(ell_fo)
@@ -770,7 +861,50 @@ def _resolve_site50(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     # 旁注的落点: 两条 elapsed 路径(phase timer / 空)在 `mov [rsp+0xb8],rbx` 汇合, rbx/rax 就是
     # 要写进 elapsed 槽的串。在那里劫持, 两条路径都换成我们的旁注, 与上游 #50j 的"抑制 phase timer"
     # 同效, 且不必给 pendingLineView 多加任何调用点。
-    pv_off, pv_len = 0x3AA, 0x10
+    # 汇合点形状: test rcx,rcx ; (xor eax,eax | mov eax,0) ; cmovg rax,rcx ; call <clamp> [nop...]
+    # v1.5.20 起点 +0x3AA / 长 0x10; v1.5.21 把 xor 换成 mov eax,0(5B) 且尾部再无 5B nop
+    # => 起点与长度都变, 因此按真实指令边界推, 不写死常量。
+    pv_off = pv_len = None
+    for k in range(pv, pv_end - 16):
+        if bytes(data[k : k + 3]) != b"\x48\x85\xc9":          # test rcx,rcx
+            continue
+        n = k + 3
+        if bytes(data[n : n + 2]) == b"\x31\xc0":              # xor eax,eax
+            n += 2
+        elif bytes(data[n : n + 5]) == b"\xb8\x00\x00\x00\x00":  # mov eax,0
+            n += 5
+        else:
+            continue
+        if bytes(data[n : n + 4]) != b"\x48\x0f\x4f\xc1":      # cmovg rax,rcx
+            continue
+        if data[n + 4] != 0xE8:                                # call <clamp>
+            continue
+        resume = n + 9
+        while resume < pv_end:                                    # 跳过紧随的 padding nop
+            if data[resume] == 0x90:
+                resume += 1
+            elif bytes(data[resume : resume + 5]) == b"\x0f\x1f\x44\x00\x00":
+                resume += 5
+            else:
+                break
+        pv_off, pv_len = n - pv, resume - n
+        break
+    if pv_off is None:
+        # 已补丁: 本站点自己写入的 `jmp .agi49h+0x350` + 紧跟的 nop 串
+        _lr, _lv, _lh = _ensure_leaf_section(data)
+        stub_rva0 = _lv + 0x350
+        for k in range(pv, pv_end - 5):
+            if data[k] != 0xE9:
+                continue
+            if rva(k) + 5 + struct.unpack_from("<i", data, k + 1)[0] != stub_rva0:
+                continue
+            tail = k + 5
+            while tail < pv_end and data[tail] == 0x90:
+                tail += 1
+            pv_off, pv_len = k - pv, tail - k
+            break
+    if pv_off is None:
+        raise PatchError("[#50] pendingLineView 里既找不到 elapsed 汇合点, 也没有已补丁的 jmp")
     hook_rva = rva(pv + pv_off)
     stub_off = 0x350
     sb = _X64Block(leaf_va + stub_off)

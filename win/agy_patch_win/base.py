@@ -952,7 +952,8 @@ def _ensure_leaf_section(data: bytes) -> tuple[int, int, list[tuple[dict, int, b
     img = struct.unpack_from("<I", data, opt + 56)[0]
     new_va = _align(max(img, max_end), 0x1000)
     raw = _align(len(data), 0x200)
-    size = 0x400              # 0x000 #49h 叶子(代码/rgba/epoch); 0x200 起留给 #56 的取词叶子
+    size = 0x800              # 0x000 #49h 叶子(代码/rgba/epoch); 0x200 #56 取词叶子; 0x300 #50 串/桩; 0x390 #17 桩;
+                              # 0x400 #47 color-scheme leaf; 0x480 #3a2 保活守卫桩; 0x500 #3a3 清理桩
     hdr = bytearray(40)
     hdr[0:8] = _LEAF_SECTION
     struct.pack_into("<IIII", hdr, 8, size, new_va, size, raw)
@@ -1082,9 +1083,9 @@ _S14_STUB = (
 _S24_DELTA = 0x180           # google_i 段内偏移(旧 FO 0xD5EF980 - 段 raw 0xD5EF800), 段布局版本无关
 
 # #3a2 / #3a3: 尾洞预算分层(上游 caves.py 同思路), 与 #46/#47 的 +0x10 分开
-_KGM_STUB_DELTA = 0x50          # 占位模型守卫 stub(相对 _find_or_create_cave 的尾洞基址)
+_KGM_STUB_DELTA = 0x480         # 占位模型守卫 stub(.agi49h 段内偏移; v1.5.21 尾洞不足)
 _KGM_STUB_LEN = 52
-_KSX_STUB_DELTA = 0xA0          # stopLocked 未命中出口清理桩
+_KSX_STUB_DELTA = 0x500         # stopLocked 未命中出口清理桩(.agi49h 段内偏移)
 _KSX_STUB_LEN = 28
 _S24_MAGIC = b"S24\x01"
 _S24_CODE = 37
