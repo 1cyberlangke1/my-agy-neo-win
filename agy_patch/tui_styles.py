@@ -20,6 +20,7 @@ from .asm import (
     _ldr_sp,
     _recoverable,
     _section_file_bounds,
+    _sp_slot,
     _str_sp,
     assert_unreachable,
     branch_target,
@@ -29,13 +30,16 @@ from .asm import (
     encode_adrp,
     encode_adrp_add,
     encode_b,
+    encode_b_cond,
     encode_b_eq,
     encode_bl,
     find_unique_anchor,
     find_unique_words,
+    fold_lipgloss_copy,
     fold_lipgloss_copy_x5_x4,
     go_type_descriptor,
     ldr_x,
+    lipgloss_copy_loop_orig,
 )
 from .caves import CODE_THEME_LEAF_ROOM, _code_theme_leaf_base, _halloween_logo_slices
 
@@ -116,19 +120,47 @@ def _styles_param(data: bytes | bytearray, caller: tuple[int, int], callee: tupl
 def _resolve_statusline_refresh_sites(
     data: bytes | bytearray, funcs: dict[str, tuple[int, int]]
 ) -> PatchSite:
-    """Site #15: 15-second idle statusline refresh in store.(*Manager).userInputLoop."""
+    """Site #15: 15-second idle statusline refresh in store.(*Manager).userInputLoop.
+
+    Through v1.5.25 the loop carried two identical 60-byte islands (the handlers of two select
+    cases); the patch overwrote the second with a keepalive-aware gate and left the first as its
+    fall-through. Since v1.5.26 the loop is a wider select whose ticker case shares an equivalent
+    56-byte handler with the next case; the gate overwrites the ticker case's copy and branches to
+    the untouched twin. Both paths derive the runner load, the lastRun load, and the call targets
+    from the binary; only the placement differs.
+    """
     u_start, u_end = funcs["userInputLoop"]
     t_start, t_end = funcs["triggerStatusLineUpdate"]
     r_start, r_end = funcs["StatusLineRunnerRun"]
+    time_since_off = funcs["timeSince"][0]
+    time_since_va = VM_BASE + time_since_off
     trigger_va = VM_BASE + t_start
 
-    bl_since_off = find_unique_anchor(
-        data,
-        (r_start, r_end),
-        bytes.fromhex("021c40f9008442a9"),
-        "Site 15 (StatusLineRunner.Run time.Since)",
-    )
-    time_since_va = decode_branch_target(data, bl_since_off, 0x94000000, "Site 15 (time.Since)")
+    bl_since_hits = [
+        off
+        for off in range(r_start + 8, r_end, 4)
+        if (w := struct.unpack_from("<I", data, off)[0]) >> 26 == 0x25 and branch_target(w, off) == time_since_off
+    ]
+    if len(bl_since_hits) != 1:
+        raise RuntimeError(
+            f"Expected 1 `bl time.Since` in StatusLineRunner.Run ({hex(r_start)}..{hex(r_end)}), got {len(bl_since_hits)}"
+        )
+    bl_since_off = bl_since_hits[0]
+    w_ldr, w_ldp = struct.unpack_from("<II", data, bl_since_off - 8)
+    ldr_off = ((w_ldr >> 10) & 0xFFF) * 8
+    ldp_imm = (w_ldp >> 15) & 0x7F
+    if ldp_imm & 0x40:
+        ldp_imm -= 0x80
+    ldp_off = ldp_imm * 8
+    if (
+        (w_ldr & 0xFFC003FF) != 0xF9400002  # ldr x2, [x0, #lastRun+16]
+        or (w_ldp & 0xFFC07FFF) != 0xA9400400  # ldp x0, x1, [x0, #lastRun]
+        or ldr_off != ldp_off + 16
+    ):
+        raise RuntimeError(
+            f"Unexpected lastRun load before `bl time.Since` in StatusLineRunner.Run: {w_ldr:#010x} {w_ldp:#010x}"
+        )
+    load_last_run = bytes(data[bl_since_off - 8 : bl_since_off])
 
     trig_nop_off = (
         find_unique_anchor(
@@ -141,7 +173,12 @@ def _resolve_statusline_refresh_sites(
     )
     (ldr_runner_insn,) = struct.unpack_from("<I", data, trig_nop_off)
     ldr_x0_runner = struct.pack("<I", (ldr_runner_insn & ~0x1F) | 0)
+    if (struct.unpack("<I", ldr_x0_runner)[0] & 0x3E0) != 0:  # the gate bases the load on x0
+        raise RuntimeError(
+            f"Site 15: runner load in triggerStatusLineUpdate does not base on x0: {ldr_runner_insn:#010x}"
+        )
 
+    # v1.5.25 and earlier: two identical 60-byte islands; overwrite the second, fall into the first.
     s15_blk_matches: list[int] = []
     for off in range(u_start, u_end - 120, 4):
         if (
@@ -152,44 +189,249 @@ def _resolve_statusline_refresh_sites(
             and data[off + 40 : off + 44] == bytes.fromhex("03000014")
         ):
             s15_blk_matches.append(off)
-    if len(s15_blk_matches) not in (1, 2) or (
-        len(s15_blk_matches) == 2 and s15_blk_matches[1] != s15_blk_matches[0] + 60
+    if len(s15_blk_matches) in (1, 2) and (
+        len(s15_blk_matches) == 1 or s15_blk_matches[1] == s15_blk_matches[0] + 60
     ):
-        raise RuntimeError(f"Unexpected matches for Site 15 (userInputLoop ticker): {s15_blk_matches}")
-    blk1_off = s15_blk_matches[0]
-    s15_off = blk1_off + 60
-    blk1_va = VM_BASE + blk1_off
-    s15_va = VM_BASE + s15_off
+        blk1_off = s15_blk_matches[0]
+        s15_off = blk1_off + 60
+        blk1_va = VM_BASE + blk1_off
+        s15_va = VM_BASE + s15_off
 
-    b1 = bytearray(data[blk1_off : blk1_off + 60])
-    for idx in (16, 48, 56):
-        (w,) = struct.unpack_from("<I", b1, idx)
-        struct.pack_into("<I", b1, idx, w - 15)
-    (w36,) = struct.unpack_from("<I", b1, 36)
-    struct.pack_into("<I", b1, 36, w36 - (15 << 5))
-    s15_orig = bytes(b1)
+        b1 = bytearray(data[blk1_off : blk1_off + 60])
+        for idx in (16, 48, 56):
+            (w,) = struct.unpack_from("<I", b1, idx)
+            struct.pack_into("<I", b1, idx, w - 15)
+        (w36,) = struct.unpack_from("<I", b1, 36)
+        struct.pack_into("<I", b1, 36, w36 - (15 << 5))
+        s15_orig = bytes(b1)
 
-    ldr_x0_m = bytes(data[blk1_off + 12 : blk1_off + 16])
-    s15_patched = (
-        ldr_x0_m
-        + ldr_x0_runner
-        + bytes.fromhex("e0fdffb4")
-        + bytes.fromhex("021c40f9008442a9")
-        + encode_bl(s15_va + 0x14, time_since_va)
-        + bytes.fromhex("41c2afd26100c0f21f0001eb0bfdff54")
-        + ldr_x0_m
-        + encode_bl(s15_va + 0x2C, trigger_va)
-        + encode_b(s15_va + 0x30, blk1_va)
-        + bytes.fromhex("1f2003d51f2003d5")
+        ldr_x0_m = bytes(data[blk1_off + 12 : blk1_off + 16])
+        s15_patched = (
+            ldr_x0_m
+            + ldr_x0_runner
+            + bytes.fromhex("e0fdffb4")
+            + load_last_run
+            + encode_bl(s15_va + 0x14, time_since_va)
+            + bytes.fromhex("41c2afd26100c0f21f0001eb0bfdff54")
+            + ldr_x0_m
+            + encode_bl(s15_va + 0x2C, trigger_va)
+            + encode_b(s15_va + 0x30, blk1_va)
+            + bytes.fromhex("1f2003d51f2003d5")
+        )
+
+        return PatchSite(
+            domain="statusline-refresh",
+            name="store.(*Manager).userInputLoop -> 15s idle statusline refresh",
+            va=s15_va,
+            offset=s15_off,
+            original=s15_orig,
+            patched=s15_patched,
+        )
+
+    return _resolve_site_15_ticker_gate(
+        data, (u_start, u_end), ldr_x0_runner, load_last_run, time_since_va, trigger_va
     )
+
+
+def _resolve_site_15_ticker_gate(
+    data: bytes | bytearray,
+    u_bounds: tuple[int, int],
+    ldr_x0_runner: bytes,
+    load_last_run: bytes,
+    time_since_va: int,
+    trigger_va: int,
+) -> PatchSite:
+    """Site #15 on the reworked (v1.5.26+) userInputLoop: gate the ticker case's handler.
+
+    The loop is a select over N case channels. Chain, each step failing loudly when it moves:
+    prologue `str x0, [sp, #MGR]` (manager slot) -> 500ms `time.NewTicker` slot -> `Ticker.C`
+    channel slot -> select-case slot -> selectgo case-array base and count -> case index ->
+    dispatch targets for the index and the index+1 -> the two equivalent handler copies. The gate
+    overwrites the ticker case's 56-byte copy and branches to the untouched twin.
+    """
+    u_start, u_end = u_bounds
+    word = lambda off: struct.unpack_from("<I", data, off)[0]
+
+    def _unique(hits: list[int], label: str) -> int:
+        if len(hits) != 1:
+            raise RuntimeError(f"Site 15 (reworked loop): expected 1 {label}, got {len(hits)}")
+        return hits[0]
+
+    # 1. Manager slot: the first `str x0, [sp, #S]` of the prologue.
+    mgr_slot = _unique(
+        [s[1] for off in range(u_start, u_start + 0x40, 4) if (s := _sp_slot(word(off), 0xF90003E0)) and s[0] == 0],
+        "`str x0, [sp, #S]` in the userInputLoop prologue",
+    )
+
+    # 2. Ticker slot: `mov x0, #0x6500; movk x0, #0x1dcd, lsl #16; bl <NewTicker>; str x0, [sp, #T]`.
+    tick_slot = _unique(
+        [
+            s[1]
+            for off in range(u_start, u_start + 0x80, 4)
+            if word(off) == 0xD28CA000
+            and word(off + 4) == 0xF2A3B9A0
+            and word(off + 8) >> 26 == 0x25
+            and (s := _sp_slot(word(off + 12), 0xF90003E0))
+            and s[0] == 0
+        ],
+        "500ms time.NewTicker setup near the prologue",
+    )
+
+    # 3. Ticker.C: `ldr xN, [sp, #T]; ldr xN, [xN]; str xN, [sp, #C]`.
+    chan_slot = _unique(
+        [
+            s3[1]
+            for off in range(u_start, u_end - 8, 4)
+            if (s1 := _sp_slot(word(off), 0xF94003E0))
+            and s1[1] == tick_slot
+            and word(off + 4) == ldr_x(s1[0], s1[0])
+            and (s3 := _sp_slot(word(off + 8), 0xF90003E0))
+            and s3[0] == s1[0]
+        ],
+        f"Ticker.C load for slot 0x{tick_slot:x}",
+    )
+
+    # 4. Case slot: `ldr xM, [sp, #C]; str xM, [sp, #E]` — the select case the ticker feeds.
+    case_slot = _unique(
+        [
+            s2[1]
+            for off in range(u_start, u_end - 4, 4)
+            if (s1 := _sp_slot(word(off), 0xF94003E0))
+            and s1[1] == chan_slot
+            and (s2 := _sp_slot(word(off + 4), 0xF90003E0))
+            and s2[0] == s1[0]
+        ],
+        f"select-case store for channel slot 0x{chan_slot:x}",
+    )
+
+    # 5. selectgo: `mov x4, #N` (case count) with a bl within six instructions; the case-array base
+    #    is the nearest preceding `add x0, sp, #B`. The ticker's case index must land in range.
+    candidates = []
+    for off in range(u_start, u_end - 4, 4):
+        w = word(off)
+        if (w & 0xFFE0001F) != 0xD2800004:  # mov x4, #N
+            continue
+        n = (w >> 5) & 0xFFFF
+        if not 1 <= n <= 64:
+            continue
+        for ahead in range(4, 28, 4):
+            if off + ahead + 4 > u_end or (word(off + ahead) >> 26) != 0x25:
+                continue
+            base = next(
+                (
+                    dec[2]
+                    for back in range(4, 36, 4)
+                    if (dec := _decode_sp_add(data, off + ahead - back)) is not None and dec[1] == 0
+                ),
+                None,
+            )
+            if base is not None and (case_slot - base) % 16 == 0 and 0 <= (case_slot - base) // 16 < n:
+                candidates.append((base, n))
+            break
+    if len(candidates) != 1:
+        raise RuntimeError(
+            f"Site 15 (reworked loop): expected 1 selectgo with the ticker case in range, got {candidates}"
+        )
+    base, _ = candidates[0]
+    case_index = (case_slot - base) // 16
+
+    # 6. Dispatch: `cmp x0, #case_index` + b.eq -> handler; the same for case_index+1, the twin.
+    def dispatch(const: int) -> int:
+        cmp_word = 0xF100001F | (const << 10)
+        targets = [
+            VM_BASE + t
+            for off in range(u_start, u_end - 4, 4)
+            if word(off) == cmp_word
+            and (word(off + 4) & 0xFF00001F) == 0x54000000
+            and (t := branch_target(word(off + 4), off + 4)) is not None
+        ]
+        if len(targets) != 1:
+            raise RuntimeError(f"Site 15 (reworked loop): expected 1 dispatch for case {const}, got {len(targets)}")
+        return targets[0]
+
+    handler_va = dispatch(case_index)
+    twin_va = dispatch(case_index + 1)
+    handler_off = handler_va - VM_BASE
+    twin_off = twin_va - VM_BASE
+
+    # 7. The gate: 15s since the last statusline update -> triggerStatusLineUpdate, then the twin.
+    assert_unreachable(
+        data,
+        u_bounds,
+        (handler_off + 4, handler_off + 56),
+        "Site 15 (reworked loop) handler interior",
+    )
+    gate_va = VM_BASE + handler_off
+    cbz_words = (twin_va - (gate_va + 8)) // 4
+    blt_words = (twin_va - (gate_va + 36)) // 4
+    if not (-(1 << 18) <= cbz_words < (1 << 18)) or not (-(1 << 18) <= blt_words < (1 << 18)):
+        raise RuntimeError(
+            f"Site 15 (reworked loop): twin {hex(twin_va)} out of 19-bit branch range from {hex(gate_va)}"
+        )
+    mgr_load = struct.pack("<I", _ldr_sp(0, mgr_slot))
+    gate = (
+        mgr_load
+        + ldr_x0_runner
+        + struct.pack("<I", 0xB4000000 | ((cbz_words & 0x7FFFF) << 5))  # cbz x0, twin
+        + load_last_run
+        + encode_bl(gate_va + 20, time_since_va)
+        + bytes.fromhex("41c2afd26100c0f21f0001eb")  # mov x1, #15s; cmp x0, x1
+        + encode_b_cond(gate_va + 36, twin_va, 0xB)  # b.lt twin
+        + mgr_load
+        + encode_bl(gate_va + 44, trigger_va)
+        + encode_b(gate_va + 48, twin_va)
+        + NOP
+    )
+    if len(gate) != 56:
+        raise RuntimeError(f"Site 15 (reworked loop): gate is {len(gate)}B, expected 56B")
+
+    canvas = bytes(data[handler_off : handler_off + 56])
+    if canvas == gate:
+        # Already patched (the status path): the gate replaced its own anchor, so recover the
+        # original bytes from the untouched twin by re-encoding its branches for this position.
+        orig_words = bytearray()
+        for i in range(0, 56, 4):
+            w = word(twin_off + i)
+            if w >> 26 in (0x05, 0x25):
+                t = branch_target(w, twin_off + i)
+                if t is None:
+                    raise RuntimeError("Site 15 (reworked loop): twin handler has an unexpected branch")
+                enc = encode_bl if w >> 26 == 0x25 else encode_b
+                orig_words += enc(gate_va + i, VM_BASE + t)
+            else:
+                orig_words += struct.pack("<I", w)
+        original = bytes(orig_words)
+    else:
+        # Authoring path: the twin must be an equivalent handler — same instructions, branches
+        # compared by target — and must load the manager from the prologue's slot.
+        def shape(off: int) -> list:
+            out = []
+            for i in range(0, 56, 4):
+                w = word(off + i)
+                if w >> 26 in (0x05, 0x25):
+                    t = branch_target(w, off + i)
+                    out.append(("br", VM_BASE + t) if t is not None else w)
+                else:
+                    out.append(w)
+            return out
+
+        if shape(handler_off) != shape(twin_off):
+            raise RuntimeError(
+                f"Site 15 (reworked loop): case {case_index} handler {hex(handler_va)} and twin {hex(twin_va)} differ"
+            )
+        if not any(canvas[i : i + 4] == mgr_load for i in range(0, 56, 4)):
+            raise RuntimeError(
+                f"Site 15 (reworked loop): case {case_index} handler does not load the manager from [sp, #0x{mgr_slot:x}]"
+            )
+        original = canvas
 
     return PatchSite(
         domain="statusline-refresh",
         name="store.(*Manager).userInputLoop -> 15s idle statusline refresh",
-        va=s15_va,
-        offset=s15_off,
-        original=s15_orig,
-        patched=s15_patched,
+        va=gate_va,
+        offset=handler_off,
+        original=original,
+        patched=gate,
     )
 
 
@@ -231,9 +473,10 @@ def _resolve_palette_and_typography_sites(
     # 14. render.resolveStyles ("terminal" scheme) -> mouse selection highlight uses native Reverse (\x1b[7m)
     rs_start, rs_end = funcs["resolveStyles"]
     copy_styles = _copy_styles_insn(data, funcs["resolveStyles"])
-    s14_matches: list[int] = []
+    s14_matches: list[tuple[int, int, int]] = []
     pos = rs_start
     pat_len2 = bytes.fromhex("e1037fb2")
+    s14_patched_head = 0xD2800018 | (0x08 << 5)
     while True:
         idx = data.find(pat_len2, pos, rs_end)
         if idx == -1:
@@ -243,13 +486,24 @@ def _resolve_palette_and_typography_sites(
             and data[idx - 0x98 : idx - 0x94] == bytes.fromhex("e10340b2")
             and data[idx - 0x44 : idx - 0x40] == bytes.fromhex("e10375b2")
             and data[idx + 0x54 : idx + 0x58] == bytes.fromhex("e10376b2")
-            and any(word(o) == copy_styles for o in range(idx + 0x9C, min(idx + 0xE0, rs_end), 4))
+            and any(word(o) == copy_styles for o in range(idx + 0x9C, min(idx + 0x160, rs_end), 4))
         ):
-            s14_matches.append(idx + 0x6C)
+            for co in range(idx + 0x5C, min(idx + 0x80, rs_end - 36), 4):
+                w0 = word(co)
+                if w0 == COPY_STYLE:
+                    sr, dr = (word(co + 4) >> 5) & 0x1F, (word(co + 8) >> 5) & 0x1F
+                    if bytes(data[co : co + 36]) == lipgloss_copy_loop_orig(sr, dr):
+                        s14_matches.append((co, sr, dr))
+                        break
+                elif w0 == s14_patched_head:
+                    sr, dr = (word(co + 16) >> 5) & 0x1F, (word(co + 20) >> 5) & 0x1F
+                    if bytes(data[co : co + 36]) == fold_lipgloss_copy(sr, dr, 0x08):
+                        s14_matches.append((co, sr, dr))
+                        break
         pos = idx + 1
     if len(s14_matches) != 1:
         raise RuntimeError(f"Expected 1 match for Site 14 (resolveStyles Selection), got {len(s14_matches)}")
-    s14_off = s14_matches[0]
+    s14_off, s14_src_reg, s14_dst_reg = s14_matches[0]
     s14_va = VM_BASE + s14_off
 
     # 16, 19, 20, 21. render.resolveStyles -> locate the SchemeColors frame slot from the `mov x24, #5`
@@ -626,8 +880,8 @@ def _resolve_palette_and_typography_sites(
             name="render.resolveStyles -> terminal mouse selection highlight native Reverse (\\x1b[7m)",
             va=s14_va,
             offset=s14_off,
-            original=LIPGLOSS_COPY_LOOP_X5_X4_ORIG,
-            patched=fold_lipgloss_copy_x5_x4(0x08),
+            original=lipgloss_copy_loop_orig(s14_src_reg, s14_dst_reg),
+            patched=fold_lipgloss_copy(s14_src_reg, s14_dst_reg, 0x08),
         ),
     )
     post_sites = (

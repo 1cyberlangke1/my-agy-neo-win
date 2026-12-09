@@ -1,12 +1,15 @@
 # agy-neo
 
-Binary patcher and local harness for Google's Antigravity CLI (`agy v1.5.21`, macOS Apple silicon).
+Binary patcher and local harness for Google's Antigravity CLI (`agy v1.5.26`, macOS Apple silicon).
 It keeps the real patched Mach-O binary at `~/.local/bin/agy-bin` (from a verified stock backup) and
 places a thin wrapper at `~/.local/bin/agy`—requiring zero shell aliases or `~/.zshenv` hacks—to
 default auto-compaction to `512K` across all models, disable silent background auto-updates inside
 the binary, remove Cortex's 256K/64K context clamps, enable and unify `agy`'s built-in prompt-cache
 keepalive across OAuth and local gateways, unlock explicit subagent dropdown models, trim stock
 system-prompt bloat and reminders, and clean up the terminal UI.
+
+[Setup](#setup) · [Upgrade](#upgrading-to-a-new-agy-release) ·
+[Build the ZIP](#building-the-release-zip) · [Repository layout](#repository-layout)
 
 <p align="center">
   <img src="./assets/hero.svg" width="698" alt="agy-neo terminal UI: folded thought summary, star-marked tool row, breathing Gemini star with running light, and compact status line">
@@ -22,6 +25,10 @@ system-prompt bloat and reminders, and clean up the terminal UI.
 - Disables silent background auto-updates directly inside `updater.triggerUpdateShared` (`auto-update`
   group) while keeping manual `agy update` working natively (updating `~/.local/bin/agy-bin` in
   place via `os.Executable()` without touching the `~/.local/bin/agy` wrapper).
+- Disables silent cross-process restart auto-resume inside
+  `jetbox_summaries_store.(*Store).InterruptedConversationIDs` (`auto-resume` group) so newly
+  started `agy` processes (`agy`, `agy -p`, `agy models`) never hijack live conversations running
+  in sibling processes sharing `~/.gemini/antigravity-cli/conversation_summaries.db`.
 - Unlocks explicit dropdown model IDs (e.g. `Gemini 4 Neon (XHigh)` / `gemini-4-neon-xhigh`) for
   `invoke_subagent`, `agent.md`, and `run_workflow` under Google OAuth by bypassing the
   `"enable-subagent-dropdown-models"` gate in `cortex.(*CascadeManager).populatePlatformModels`
@@ -44,9 +51,9 @@ system-prompt bloat and reminders, and clean up the terminal UI.
   or on an upstream cache miss.
 - Publishes live keepalive state, touch count, and refresh timestamps into `StatusLineData` JSON
   in-process, and triggers a `15s` idle tick so `statusline.sh` is a pure display consumer showing
-  model, throughput, context usage, cache countdown, active Git worktree, and spend—deriving the
-  active `<app_data_dir>` zero-fork from `transcript_path` so custom `--app_data_dir` sessions work
-  without hardcoded paths.
+  model (with live Orchestrator planner/executor tracking), throughput, context usage, cache
+  countdown, active Git worktree, and spend—deriving the active `<app_data_dir>` zero-fork from
+  `transcript_path` so custom `--app_data_dir` sessions work without hardcoded paths.
 
 **Transcript, thoughts, and running line**
 - Streams thoughts live in the transcript and folds finished thoughts into `∴ Thought for 7s (<title>)`
@@ -70,8 +77,8 @@ system-prompt bloat and reminders, and clean up the terminal UI.
 - Suppresses `<work_efficiently>` (`mixins.(*WorkEfficientlySection).ShouldInclude → false`) and the
   single-tool-turn reminder hook (`prehooks.newWorkEfficientlyReminderHook.func1 → (nil, nil)`) in
   all auth modes (`work-efficiently` group).
-- Replaces or drops verbose stock system-prompt sections (`18.8K`/`19.8K → 10.2K` chars in
-  [`templates/v1.5.21/`](./templates/v1.5.21/README.md)), verified by SHA-256 against Google's
+- Replaces or drops verbose stock system-prompt sections (`17.2K`/`18.1K → 10.0K` chars in
+  [`templates/v1.5.26/`](./templates/v1.5.26/README.md)), verified by SHA-256 against Google's
   stock templates before patching.
 
 **Multimodal hygiene (skills, audio guard hook, and MCP screenshot defaults)**
@@ -92,7 +99,7 @@ system-prompt bloat and reminders, and clean up the terminal UI.
 
 ## Safety model
 
-- **Clean backup rebuilds.** Every `--apply` starts from `~/.local/bin/agy-bin.v1.5.21.orig` and
+- **Clean backup rebuilds.** Every `--apply` starts from `~/.local/bin/agy-bin.v1.5.26.orig` and
   re-signs `~/.local/bin/agy-bin`; `--revert` restores the unpatched binary.
 - **Per-group symbol and anchor resolution.** Patch sites resolve from Go's `__lrodata_gopcln`
   symbol table with per-group symbol isolation (`agy_patch/registry.py`), surrounding instruction
@@ -104,11 +111,11 @@ system-prompt bloat and reminders, and clean up the terminal UI.
 - **Loopback rehearsal.** `probe_agy.py rehearse` exercises wire requests and PTY screens on
   isolated copies before touching `~/.local/bin/agy-bin`.
 
-## Setup (`agy v1.5.21`)
+## Setup
 
 Requires macOS on Apple silicon, Python 3.12+, `jq`, and Xcode Command Line Tools (`codesign`).
 
-1. Place stock `agy v1.5.21` at `~/.local/bin/agy` (or `~/.local/bin/agy-bin`).
+1. Place stock `agy v1.5.26` at `~/.local/bin/agy` (or `~/.local/bin/agy-bin`).
 2. Apply the binary patch—automatically migrating `~/.local/bin/agy` → `~/.local/bin/agy-bin`,
    installing the unified wrapper (`hub-wrapper.sh`) at `~/.local/bin/agy`, and syncing
    `statusline.sh`, `title.sh`, `agy-neo.conf`, plus the `skills/` and `audio-read-guard` hook in
@@ -132,17 +139,26 @@ Requires macOS on Apple silicon, Python 3.12+, `jq`, and Xcode Command Line Tool
    `AGY_LOCAL_GATEWAY=on agy` or `agy --settings '{"modelProvider":"gemini"}'` routes through the
    local gateway via `modelapiccpa` for every interactive and non-interactive caller (including
    daemons and scripts).
-5. Verify with `python3 patch_agy.py --status -v`: `~/.local/bin/agy-bin` reports `patched` (`163`
-   sites across `20` groups) and `~/.local/bin/agy` reports `wrapper`.
+5. Verify with `python3 patch_agy.py --status -v`: `~/.local/bin/agy-bin` reports `patched` (`164`
+   sites across `21` groups) and `~/.local/bin/agy` reports `wrapper`.
 
 ## Upgrading to a new `agy` release
 
 Silent background auto-update is disabled inside `~/.local/bin/agy-bin` so upstream releases never
-overwrite the patched binary unseen. Rehearse a new release on copies first:
+overwrite the patched binary unseen. Use `python3 check_agy_update.py --fetch DIR` to download and
+verify the new stock binary in an empty directory. Run its `changelog` subcommand for the bundled
+notes, which can be newer than Google's public changelog. Compare the affected Go functions with
+the previous stock binary using `inspect_agy.py`. If upstream now does what a patch does, check
+whether the patch can retire before carrying it forward.
+
+Rehearse the exact binary you reviewed on copies:
 
 ```sh
-python3 probe_agy.py rehearse
+python3 probe_agy.py rehearse --stock DIR/unpacked/antigravity
 ```
+
+The [v1.5.26 upgrade notes](./templates/v1.5.26/README.md) cover the reworked input loop and
+upstream release changes. The rehearsal covers standalone mode.
 
 Once rehearsal passes (and any shifted site shapes or template changes are reviewed):
 
@@ -156,6 +172,20 @@ If a site fails to resolve, check
 [`context-window-patch.md` §5](./references/context-window-patch.md#5-authoring-pitfalls) before
 editing `agy_patch/`. Remove the previous `.orig` backup once the new release is verified.
 
+## Building the release ZIP
+
+From the release commit, set `version` to the supported upstream `agy` version:
+
+```sh
+version=v1.5.26
+mkdir -p dist
+git archive --format=zip --prefix="agy-neo-$version/" --output="dist/agy-neo-$version.zip" HEAD
+unzip -tq "dist/agy-neo-$version.zip"
+```
+
+The archive contains tracked files from `HEAD`. Stock and patched binaries, local settings,
+captured prompts, and caches stay out of the release ZIP.
+
 ## Repository layout
 
 | Path | Role |
@@ -165,7 +195,7 @@ editing `agy_patch/`. Remove the previous `.orig` backup once the new release is
 | [`check_agy_update.py`](./check_agy_update.py) | Queries the official manifest for newer releases; `--fetch` downloads and verifies SHA-512. |
 | [`inspect_agy.py`](./inspect_agy.py) | Parses Go `pclntab` symbols, `BL` call targets, string literals, and TUI palette/style tables. |
 | [`capture_prompt.py`](./capture_prompt.py), [`prompt_templates.py`](./prompt_templates.py) | Captures rendered prompts and tool schemas; inspects and validates embedded `.tmpl` slots. |
-| [`templates/v1.5.21/`](./templates/v1.5.21/README.md) | System-prompt overrides and stock SHA-256 digests for `agy v1.5.21`. |
+| [`templates/v1.5.26/`](./templates/v1.5.26/README.md) | System-prompt overrides, stock SHA-256 digests, and upgrade notes for `agy v1.5.26`. |
 | [`hub-wrapper.sh`](./hub-wrapper.sh) | Installed at `~/.local/bin/agy` (execs `~/.local/bin/agy-bin`): exports `agy-neo.conf` overrides and routes `AGY_LOCAL_GATEWAY=on` / `modelProvider: "gemini"` sessions across interactive and daemon callers with zero shell aliases. |
 | [`agy-neo.conf`](./agy-neo.conf), [`statusline.sh`](./statusline.sh), [`title.sh`](./title.sh) | Policy file (`~/.gemini/antigravity-cli/agy-neo.conf`), zero-fork `<app_data_dir>`-aware status line (`CacheKeepalive` & `AUTO_COMPACT_WINDOW`), and OSC 2 terminal title script (`<glyph> <dir> ⋅ <title>`). |
 | [`skills/`](./skills/), [`hooks/`](./hooks/), [`mcp_config.example.json`](./mcp_config.example.json), [`gateway_models.example.json`](./gateway_models.example.json) | Antigravity-only multimodal skills (`visual-inspect`, `audio-inspect`), `PreToolUse` `audio-read-guard` hook + script synced on `--apply`, sanitized `chrome-devtools-mcp` WebP screenshot config, and multi-model Gateway `models.list` reference (Gemini 4 + 5-tier Codex/Devin GPT-6.2). |
