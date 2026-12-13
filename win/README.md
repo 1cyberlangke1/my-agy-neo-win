@@ -19,7 +19,8 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 | 内容审查防撤回 | `win/blocked_keep.py`（按符号定位 + 改 finishReason 跳转表，不写 cave）+ `win/verify_blocked_keep_win.py`（本地 mock 网关全形态验证） | ✅ **v1.5.30 实测 37/37**：PROHIBITED_CONTENT / SAFETY / BLOCKLIST / SPII / RECITATION 全 1 次请求、正文保留、status=DONE（详见 `references/windows-blocked-keep.md`） |
 
 按语义分篇的站点文档见 `references/`：补丁引擎总览、palette 与排版、CoT 渲染、
-待办行、keepalive 遥测、运行时脚本与 hub、模板覆盖、审查与遥测逆向、v1.5.19 新语义域、v1.5.20 升级记录、多模态新功能适配、内容审查防撤回，共 12 篇。
+待办行、keepalive 遥测、运行时脚本与 hub、模板覆盖、审查与遥测逆向、版本历史与升级闭环、
+512K 自动压缩与更新、内容审查防撤回、多模态适配，共 12 篇。
 
 ## 1b. `win/` 目录结构
 
@@ -37,6 +38,7 @@ win/
 │   └── registry.py / ops.py     站点调度 / CLI
 ├── pe_backend.py                PE 段表 / Go pclntab 符号定位
 ├── sites_win.json               站点数据（锚点 / 原始字节 / 补丁字节）
+├── site_shapes_win.json         站点形状指纹（blake2b8；上游指令漂移检测 + --accept-shapes）
 ├── x64codec.py                  x86-64 跳转与重定位编码
 ├── symdis.py                    符号化反汇编（--func / --addr）
 ├── probe_agy_win.py             live 探针（本地 mock gateway + pywinpty）
@@ -45,12 +47,16 @@ win/
 ├── sites_diff_win.py            stock/patched 字节漂移比对
 ├── verify_new_domains_win.py    行为验证: work-efficiently(A) + subagent-models(C)
 ├── verify_reminder_win.py       行为验证: reminder hook(B), smart recorder 造单工具轮
+├── verify_multimodal_win.py     行为验证: 多模态 skills / audio hook
+├── blocked_keep.py              内容审查防撤回（plannerTerminalState + finishReason 跳转表）
+├── verify_blocked_keep_win.py   防撤回验证: 本地 mock 网关全形态
 ├── prompt_templates_win.py      系统提示词模板覆盖
 ├── statusline_win.sh            statusline.sh 的本机适配副本
 ├── hub-wrapper_win.sh           hub-wrapper.sh 的本机适配副本
 ├── skills/                      多模态 skills 的 Windows 适配副本（audio-inspect / visual-inspect）
 ├── hooks/                       audio-read-guard hook（hooks.json + scripts/audio_read_guard_win.sh）
 ├── mcp_config.example.json      chrome-devtools 截图参数参考（不自动装）
+├── tests/                       Windows 自带回归（unittest；不 import 上游 probe_agy.py）
 └── references/
     ├── windows-patch-engine.md             补丁引擎：PE/pclntab/策略/cave/形状指纹/验证
     ├── windows-palette-typography.md       #12–#25 palette 与工具行排版

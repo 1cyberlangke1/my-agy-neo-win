@@ -2,6 +2,8 @@
 
 上游 `999468f`(Bake 512K default & auto-update disable into agy-bin)在 macOS 蓝本上新增两个语义域,
 Windows v1.5.20 已按**同语义**移植, 站点数 174 -> **177**(+3)。
+当前版本(v1.5.30)为 **180 站点**——本文的站点数与地址按 v1.5.20 记录, 新版定位见
+`windows-version-history.md`。
 
 | 语义 | 上游 macOS | Windows x64 实现 |
 | --- | --- | --- |
@@ -86,7 +88,7 @@ fo 0x41af3c0  updater.triggerUpdateShared  (0x41af3c0..0x41b0900)
 
 | 层 | 命令 | 结果 |
 | --- | --- | --- |
-| 机械 | `patch_agy_win.py --probe <copy>` | **177/177**, stock 与 patched 两种形态都能定位 |
+| 机械 | `patch_agy_win.py --probe <copy>` | **177/177**（v1.5.20 当时；v1.5.30 现为 **180/180**），stock 与 patched 两种形态都能定位 |
 | 幂等 | 再 `--apply` | 3 个站点全部"跳过(已补丁)" |
 | 可运行 | `<copy> --version` | `1.5.20` |
 | 语义-默认 | 副本 pty + `/context`, **不设** `AGY_CLI_AUTO_COMPACT_OVERRIDE` | `Auto-compact at 512.0k tokens (overridden by AGY_CLI_AUTO_COMPACT_OVERRIDE=512K)` |
@@ -106,3 +108,5 @@ python -u -X utf8 pty_ctx.py <exe> <覆盖值或-> <输出前缀>
 | 版本 | 说明 |
 | --- | --- |
 | v1.5.20 | 移植上游 `999468f`: `#7e` 默认 512K + `auto-update` 关后台静默更新; 174 -> 177 站点; 叶子自环 bug 修复后四层验证通过 |
+| v1.5.27 | 同名语义域重新定位(符号搬迁); +`auto_resume_disable` -> 178 站点 |
+| v1.5.30 | 重新定位 + Site#15 statusline 15s 空闲刷新 -> 180 站点; 细节见 `windows-version-history.md` |
