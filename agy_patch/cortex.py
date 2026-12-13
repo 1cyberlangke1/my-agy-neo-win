@@ -13,6 +13,7 @@ from .asm import (
     _calls_to,
     _recoverable,
     _sp_slot,
+    assert_unreachable,
     branch_target,
     encode_adr,
     encode_b,
@@ -21,6 +22,83 @@ from .asm import (
 from .caves import AUTO_COMPACT_LEAF_ROOM, _auto_compact_leaf_base
 
 DEFAULT_AUTO_COMPACT_SPEC = b"512K"
+
+
+def _checkpoint_override_sites(
+    data: bytes | bytearray, funcs: dict[str, tuple[int, int]]
+) -> tuple[PatchSite, ...]:
+    """Site #7b. Keep the configured threshold when Cortex merges an experiment into the defaults."""
+    caller = funcs["applyFeatureProviderCheckpointOverrideConfig"]
+    helper = funcs.get("applyCheckpointExperimentOverride")
+    if helper is None:
+        off = find_unique_anchor(
+            data, caller, bytes.fromhex("e10b48a9e48f43a9"), "Site 7b (inline checkpoint experiment)"
+        ) + 4
+        return (PatchSite(
+            "context-window", "config.applyFeatureProviderCheckpointOverrideConfig -> zero expCp.MaxTokenLimit",
+            VM_BASE + off, off, None,  # variable bl errorreport.ReportError, checked in site_state
+            bytes.fromhex("c00000b41f0c00b9" + "1f2003d5" * 4),
+        ),)
+
+    # v1.5.30 shares the merge with context reporting. The error path now returns the
+    # default config directly. Intercept only the successful handoff to MergeConfigsDedup.
+    if len(_calls_to(data, caller, helper[0])) != 1:
+        raise RuntimeError("Site 7b: expected one call to applyCheckpointExperimentOverride")
+    for symbol in ("getConfigFromFeatureProvider", "mergeConfigsDedup", "checkpointMaxTokenLimit"):
+        if symbol not in funcs:
+            raise RuntimeError(f"Site 7b: missing {symbol}")
+    fetch = _calls_to(data, helper, funcs["getConfigFromFeatureProvider"][0])
+    merge = _calls_to(data, helper, funcs["mergeConfigsDedup"][0])
+    if len(fetch) != 1 or len(merge) != 1:
+        raise RuntimeError("Site 7b: expected one experiment fetch and one merge")
+    getter = funcs["checkpointMaxTokenLimit"][0]
+    if data[getter : getter + 12] != bytes.fromhex("600000b4000c40b9c0035fd6"):
+        raise RuntimeError("Site 7b: CheckpointConfig.GetMaxTokenLimit no longer reads uint32 at +12")
+
+    # Stock has two identical default-return blocks. Share the error exit with the
+    # disabled-experiment path, freeing three instructions for a nil-checked store.
+    word = lambda o: struct.unpack_from("<I", data, o)[0]
+    check = fetch[0] + 4
+    success = merge[0] - 16
+    fallback = success - 16
+    spare = merge[0] + 16
+    epilogue = data[fallback + 4 : success]
+    if not (
+        check < fallback and spare + 16 <= helper[1]
+        and word(success) & 0xFFC003FF == 0xF94003E1  # ldr x1, [sp, #default]
+        and word(fallback) == word(success) - 1  # ldr x0, [sp, #default]
+        and word(success + 4) == 0xAA0003E2  # mov x2, x0
+        and _adrp_add_at(data, success + 8, 0) is not None
+        and word(fallback + 4) == 0xF85F83FD and word(fallback + 8) & 0xFFE00FFF == 0xF84007FE
+        and word(fallback + 12) == 0xD65F03C0
+        and epilogue == data[merge[0] + 4 : spare] and word(spare + 12) == 0xD65F03C0
+    ):
+        raise RuntimeError("Site 7b: checkpoint experiment merge or default exits changed")
+    guards = [
+        o for o in range(helper[0], fetch[0], 4)
+        if word(o) & 0xFFF8001F == 0x36000000 and branch_target(word(o), o) in (spare, fallback)
+    ]
+    if len(guards) != 1:
+        raise RuntimeError("Site 7b: expected one disabled-experiment branch")
+    guard = guards[0]
+    assert_unreachable(data, helper, (spare, spare + 16), "Site 7b", ignore=(guard, check))
+
+    def cbz(reg: int, pc: int, target: int) -> bytes:
+        return struct.pack("<I", 0xB4000000 | (((target - pc) // 4 & 0x7FFFF) << 5) | reg)
+
+    def tbz(target: int) -> bytes:
+        return struct.pack("<I", 0x36000000 | (((target - guard) // 4 & 0x3FFF) << 5))
+
+    label = "config.applyCheckpointExperimentOverride"
+    clear = cbz(0, spare, success) + bytes.fromhex("1f0c00b9") + encode_b(spare + 8, success)
+    return (
+        PatchSite("context-window", f"{label} -> share default return when disabled",
+                  VM_BASE + guard, guard, tbz(spare), tbz(fallback)),
+        PatchSite("context-window", f"{label} -> check token limit only on success",
+                  VM_BASE + check, check, cbz(1, check, success), cbz(1, check, spare)),
+        PatchSite("context-window", f"{label} -> clear non-nil experiment MaxTokenLimit before merge",
+                  VM_BASE + spare, spare, bytes(data[fallback : fallback + 12]), clear),
+    )
 
 
 def _resolve_context_window_sites(
@@ -43,18 +121,6 @@ def _resolve_context_window_sites(
     )
     s7a_va = VM_BASE + s7a_off
 
-    # 7b. config.applyFeatureProviderCheckpointOverrideConfig -> zero expCp.MaxTokenLimit ([x0, #0xc]) before MergeConfigsDedup
-    s7b_off = (
-        find_unique_anchor(
-            data,
-            funcs["applyFeatureProviderCheckpointOverrideConfig"],
-            bytes.fromhex("e10b48a9e48f43a9"),
-            "Site 7b (applyFeatureProviderCheckpointOverrideConfig 256K reset)",
-        )
-        + 4
-    )
-    s7b_va = VM_BASE + s7b_off
-
     # 7c. chatconverters.(*TrajectoryChatConverter).getMaxTokensForStep -> disable 64K USER_INPUT step clamp
     s7c_off = find_unique_anchor(
         data,
@@ -65,16 +131,25 @@ def _resolve_context_window_sites(
     s7c_va = VM_BASE + s7c_off
 
     # 7d. serializers.DefaultSerializer.stepToMessage -> route STEP_TYPE_USER_INPUT (0xe) to zero-limit branch
-    s7d_off = find_unique_anchor(
-        data,
-        funcs["stepToMessage"],
-        bytes.fromhex("a50880b9bf380071"),  # ldrsw x5, [x5, #8]; cmp w5, #0xe (the step's frame slot moves: §5.2)
-        "Site 7d (DefaultSerializer.stepToMessage 64K clamp)",
-    )
+    word = lambda o: struct.unpack_from("<I", data, o)[0]
+    s7d_start, s7d_end = funcs["stepToMessage"]
+    s7d_hits = [
+        o + 8
+        for o in range(s7d_start, s7d_end - 12, 4)
+        if (w0 := word(o)) & 0xFFFFFC00 == 0xB9800800  # ldrsw xR, [xR, #8]
+        and (reg := w0 & 0x1F) == ((w0 >> 5) & 0x1F)
+        and word(o + 4) == (0x7100381F | (reg << 5))  # cmp wR, #0xe (STEP_TYPE_USER_INPUT)
+        and word(o + 8) in (0x540000C0, 0x54000060)  # b.eq +0x18 (stock) | +0x0c (patched)
+        and word(o + 12) == (0x71005C1F | (reg << 5))  # cmp wR, #0x17 (STEP_TYPE_SYSTEM_MESSAGE)
+    ]
+    if len(s7d_hits) != 1:
+        raise RuntimeError(
+            f"Site 7d (DefaultSerializer.stepToMessage 64K clamp): expected 1 match in {hex(s7d_start)}..{hex(s7d_end)}, found {len(s7d_hits)}"
+        )
+    s7d_off = s7d_hits[0]
     s7d_va = VM_BASE + s7d_off
 
     # 7e. store.AutoCompactOverrideSpec -> default to "512K" when AGY_CLI_AUTO_COMPACT_OVERRIDE is unset
-    word = lambda o: struct.unpack_from("<I", data, o)[0]
     ac_bounds = funcs["autoCompactOverrideSpec"]
     trim_calls = _calls_to(data, ac_bounds, funcs["stringsTrimSpace"][0])
     getenv_calls = _calls_to(data, ac_bounds, funcs["osGetenv"][0])
@@ -113,14 +188,7 @@ def _resolve_context_window_sites(
             original=bytes.fromhex("04009dd26400a0f27f00046b04009dd26400a0f26330849a"),
             patched=bytes.fromhex("1f2003d5" * 6),
         ),
-        PatchSite(
-            domain="context-window",
-            name="config.applyFeatureProviderCheckpointOverrideConfig -> zero expCp.MaxTokenLimit",
-            va=s7b_va,
-            offset=s7b_off,
-            original=None,  # 24B with version-dependent `bl errorreport.ReportError` at +16..+20
-            patched=bytes.fromhex("c00000b41f0c00b9" + "1f2003d5" * 4),
-        ),
+        *_checkpoint_override_sites(data, funcs),
         PatchSite(
             domain="context-window",
             name="TrajectoryChatConverter.getMaxTokensForStep -> disable 64K USER_INPUT clamp",
@@ -362,7 +430,11 @@ def _resolve_subagent_model_sites(
     word = lambda o: struct.unpack_from("<I", data, o)[0]
     pm = funcs["populatePlatformModels"]
     map_fn = funcs["mapaccess2Faststr"][0]
-    sub_fn = funcs["subagentModelsFromAvailable"][0]
+    sub_fn = (
+        funcs["subagentModelsFromAvailableLower"][0]
+        if "subagentModelsFromAvailableLower" in funcs
+        else funcs["subagentModelsFromAvailable"][0]
+    )
     flag = b"enable-subagent-dropdown-models"
 
     flag_calls: list[int] = []
@@ -386,12 +458,22 @@ def _resolve_subagent_model_sites(
     sub_calls = [c for c in _calls_to(data, pm, sub_fn) if c > gate_off]
     if len(sub_calls) != 2:
         raise RuntimeError(
-            f"populatePlatformModels: expected 2 SubagentModelsFromAvailableModels calls after flag lookup, found {len(sub_calls)}"
+            f"populatePlatformModels: expected 2 subagentModelsFromAvailableModels calls after flag lookup, found {len(sub_calls)}"
         )
 
-    true_target = sub_calls[0] - 4
-    resp_load = _sp_slot(word(true_target), 0xF94003E0)
-    if resp_load is None or resp_load[0] != 0:
+    if _sp_slot(word(sub_calls[0] - 4), 0xF94003E0) is not None and _sp_slot(word(sub_calls[0] - 4), 0xF94003E0)[0] == 0:
+        # <= v1.5.26: `ldr x0, [sp, #resp]; bl SubagentModelsFromAvailableModels; b merge`
+        true_target = sub_calls[0] - 4
+        v28_filter = False
+    elif (
+        _adrp_add_at(data, sub_calls[0] - 8, 1) is not None
+        and (resp_load := _sp_slot(word(sub_calls[0] - 12), 0xF94003E0)) is not None
+        and resp_load[0] == 0
+    ):
+        # v1.5.28+: `ldr x0, [sp, #resp]; adrp+add x1, filterFn; bl subagentModelsFromAvailableModels; b merge`
+        true_target = sub_calls[0] - 12
+        v28_filter = True
+    else:
         raise RuntimeError("populatePlatformModels: true branch no longer loads `*FetchAvailableModelsResponse` into x0")
     if word(sub_calls[0] + 4) >> 26 != 0x05:  # b merge
         raise RuntimeError("populatePlatformModels: true branch no longer jumps to merge after call")
@@ -400,7 +482,20 @@ def _resolve_subagent_model_sites(
     gate_patched = encode_b(VM_BASE + gate_off, VM_BASE + true_target)
     w_gate = word(gate_off)
     if bytes(data[gate_off : gate_off + 4]) != gate_patched:
-        if (w_gate & 0xFFF8001F) != 0x36000001 or branch_target(w_gate, gate_off) != false_target:
+        if v28_filter:
+            # Stock `tbz w1, #0, set_zero` -> `mov x2, xzr; tbz w2, #0, false_target` right before `true_target`.
+            set_zero = true_target - 8
+            if (
+                (w_gate & 0xFFF8001F) != 0x36000001
+                or branch_target(w_gate, gate_off) != set_zero
+                or word(set_zero) != 0xAA1F03E2
+                or (word(set_zero + 4) & 0xFFF8001F) != 0x36000002
+                or branch_target(word(set_zero + 4), set_zero + 4) != false_target
+            ):
+                raise RuntimeError(
+                    f"populatePlatformModels: unexpected v1.5.28 dropdown gate around {hex(VM_BASE + gate_off)} ({hex(w_gate)})"
+                )
+        elif (w_gate & 0xFFF8001F) != 0x36000001 or branch_target(w_gate, gate_off) != false_target:
             raise RuntimeError(
                 f"populatePlatformModels: expected `tbz w1, #0, {hex(VM_BASE + false_target)}` at {hex(VM_BASE + gate_off)}, got {hex(w_gate)}"
             )
