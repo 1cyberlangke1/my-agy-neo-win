@@ -30,7 +30,7 @@ from .cortex import (
     _resolve_auto_update_disable,
 )
 from .palette import _resolve_site34
-from .tui_styles import _resolve_mark_redirect, _resolve_site21, _resolve_site58, _resolve_site_palette, _resolve_site26, _resolve_site22, _resolve_site16, _resolve_site14, _resolve_site17, _resolve_site24, _resolve_command_elbow_reply
+from .tui_styles import _resolve_mark_redirect, _resolve_site21, _resolve_site58, _resolve_site_palette, _resolve_site26, _resolve_site22, _resolve_site16, _resolve_site14, _resolve_site17, _resolve_site24, _resolve_command_elbow_reply, _resolve_site15_statusline
 from .thoughts import _resolve_site53, _resolve_site54, _resolve_site54_snippet_len
 from .pending import _resolve_site49k, _resolve_site49, _resolve_site49h, _resolve_site56, _resolve_site50, _resolve_site51, _resolve_pending_ellipsis
 from .keepalive import _resolve_keepalive, _resolve_keepalive_routing, _resolve_keepalive_gateway_models
@@ -174,6 +174,8 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_site54_snippet_len(data, funcs, cfg))
         elif strategy == "command_elbow_reply":
             resolved.extend(_resolve_command_elbow_reply(data, funcs, cfg))
+        elif strategy == "statusline_refresh":
+            resolved.extend(_resolve_site15_statusline(data, funcs))
         elif strategy == "site_palette":
             resolved.extend(_resolve_site_palette(data, funcs))
         elif strategy == "keepalive_telemetry":

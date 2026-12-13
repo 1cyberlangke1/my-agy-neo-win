@@ -467,6 +467,12 @@
  "site7b_zero_max_tokens_cave": [
   "8c9a63d14630001b"
  ],
+ "statusline_idle_refresh_gate": [
+  "3916d86ebebe1038"
+ ],
+ "statusline_idle_refresh_stub": [
+  "e4a6a0577479b2b4"
+ ],
  "step_to_message_user_input_unlimited_7d": [
   "2c2d6a8417a3dfc9"
  ],

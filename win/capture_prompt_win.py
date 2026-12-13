@@ -14,6 +14,7 @@ import threading
 from pathlib import Path
 
 HOME = Path.home()
+REPO = Path(__file__).resolve().parent.parent   # 仓库根(probe_agy_win 用 capture_prompt.REPO 找 check_agy_update.py 等)
 STATE_SUBDIR = ".capture-state-win"   # 相对 ~/.gemini, 同盘符, 无跨盘符问题
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 

@@ -26,36 +26,44 @@ if "--binary" in sys.argv:
     PATH = sys.argv[_i + 1]
     del sys.argv[_i:_i + 2]
 
-data = open(PATH, "rb").read()
-secs = pe_backend.parse_pe_sections(data)
-pcln = pe_backend.find_pclntab(data, secs)
-nfunc = struct.unpack_from("<Q", data, pcln + 8)[0]
-tS, fO, _, _, _, pclnO = struct.unpack_from("<QQQQQQ", data, pcln + 24)
-fnb = pcln + fO
-ftb = pcln + pclnO
-ts = next(s for s in secs if s.name == ".text")
-tfb = ts.raw_ptr if tS == 0 else pe_backend.rva_to_file_off(secs, tS)
-tend = tfb + ts.raw_size
-md = Cs(CS_ARCH_X86, CS_MODE_64)
-md.detail = True
+# 模块级全局: 由 _init() 填充(不在 import 时读文件, 好让 CLI 把错误转成人话)。
+data = secs = pcln = None
+nfunc = fnb = ftb = tfb = tend = 0
+md = None
+syms: list[tuple[int, str]] = []
+starts: list[int] = []
 
 
-def fname(fo):
-    no = struct.unpack_from("<i", data, ftb + fo + 4)[0]
-    ns = fnb + no
-    return data[ns:data.find(b"\0", ns)].decode("utf-8", "replace")
+def _init(path: str) -> None:
+    """读二进制 + 建符号表。input=exe 路径; output=填充全局; 预期=坏文件抛异常由 __main__ 报人话。"""
+    global data, secs, pcln, nfunc, fnb, ftb, tfb, tend, md, syms, starts
+    data = open(path, "rb").read()
+    secs = pe_backend.parse_pe_sections(data)
+    pcln = pe_backend.find_pclntab(data, secs)
+    nfunc = struct.unpack_from("<Q", data, pcln + 8)[0]
+    tS, fO, _, _, _, pclnO = struct.unpack_from("<QQQQQQ", data, pcln + 24)
+    fnb = pcln + fO
+    ftb = pcln + pclnO
+    ts = next(s for s in secs if s.name == ".text")
+    tfb = ts.raw_ptr if tS == 0 else pe_backend.rva_to_file_off(secs, tS)
+    tend = tfb + ts.raw_size
+    md = Cs(CS_ARCH_X86, CS_MODE_64)
+    md.detail = True
 
+    def fname(fo):
+        no = struct.unpack_from("<i", data, ftb + fo + 4)[0]
+        ns = fnb + no
+        return data[ns:data.find(b"\0", ns)].decode("utf-8", "replace")
 
-# 全符号表: start_file_off -> name
-syms = []
-for i in range(nfunc):
-    entry, fdata = struct.unpack_from("<II", data, ftb + i * 8)
-    try:
-        syms.append((tfb + entry, fname(fdata)))
-    except Exception:
-        pass
-syms.sort()
-starts = [s for s, _ in syms]
+    syms = []
+    for i in range(nfunc):
+        entry, fdata = struct.unpack_from("<II", data, ftb + i * 8)
+        try:
+            syms.append((tfb + entry, fname(fdata)))
+        except Exception:
+            pass
+    syms.sort()
+    starts = [s for s, _ in syms]
 
 
 def sym_at(off):
@@ -84,6 +92,7 @@ def dump(st, en):
 
 
 def main():
+    _init(PATH)
     ap = argparse.ArgumentParser()
     ap.add_argument("--func", help="符号名子串(模糊匹配)")
     ap.add_argument("--addr", help="file offset hex")
@@ -106,4 +115,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:  # CLI 边界: 坏文件/缺 pclntab 报人话, 不吐 traceback
+        print(f"不可用: {exc}", file=sys.stderr)
+        raise SystemExit(1)

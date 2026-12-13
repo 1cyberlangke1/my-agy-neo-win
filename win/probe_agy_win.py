@@ -870,13 +870,17 @@ def rehearse(stock: Path | None, old: Path | None, workdir: Path | None, no_tui:
     old = old or patch_agy.backup_path_for(DEFAULT_BINARY)
     if not old.exists():
         raise SystemExit(f"{old} is missing: give the previous release's clean binary with --old")
-    workdir = workdir or Path(tempfile.mkdtemp(prefix="agy-rehearsal-"))
+    # 调用方拥有 --dir; 所有写入/清理都留在它下面新开的私有子目录里(上游语义, 防误删调用方文件)。
+    if workdir is not None:
+        workdir.mkdir(parents=True, exist_ok=True)
+    workdir = Path(tempfile.mkdtemp(prefix="agy-rehearsal-", dir=workdir)).resolve()
     if stock is None:
         fetch = subprocess.run([sys.executable, "-I", str(capture_prompt.REPO / "check_agy_update.py"), "--fetch", str(workdir / "release")],
                                capture_output=True, text=True)
         print(fetch.stdout.strip())
         if fetch.returncode == 0:  # up to date: nothing to rehearse
-            shutil.rmtree(workdir, ignore_errors=True)
+            workdir.rmdir()  # no release was downloaded, so the private directory is empty
+            print("No upgrade available. No rehearsal was run.")
             return 0
         unpacked = re.search(r"^Verified and unpacked: (.+)$", fetch.stdout, re.M)
         if fetch.returncode != 1 or not unpacked:

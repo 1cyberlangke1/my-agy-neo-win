@@ -720,6 +720,12 @@
    "verify_after_off": 2,
    "domain": "subagent-models",
    "note": "上游 v1.5.19 subagent-models 组: 绕过 enable-subagent-dropdown-models gate。mapaccess2_faststr 后 je 0x318d28d(+0xad, gate=false) -> jmp +0xb3(mov rax,[rsp+0x40] 载完整 FetchAvailableModelsResponse, fallthrough 到 SubagentModels 调用)"
+  },
+  {
+   "id": "statusline_idle_refresh_15",
+   "strategy": "statusline_refresh",
+   "domain": "statusline-refresh",
+   "note": "上游 v1.5.26+ Site#15: userInputLoop 的 500ms ticker case handler 里做 15s 空闲状态栏刷新。用 .agi49h 追加段放桩(绘图)。x64 没有孪生 handler, 故 handler 首 8B(cmp byte[rsp+A],0)换成 jmp, 桩里 runner 非空且 time.Since(lastRun)>=15s -> triggerStatusLineUpdate(manager), 然后回放首指令并跳回 handler+8"
   }
  ]
 }

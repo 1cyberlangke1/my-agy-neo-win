@@ -28,7 +28,7 @@ $env:AGY_PROBE_DUMP=<dir>; python -u -X utf8 win\probe_agy_win.py live [--ka-wai
 | v1.5.20 + 上游 `999468f` | 已适配 | #7e 默认 512K 自动压缩 + 关后台静默更新, →177 站点 |
 | v1.5.21 | 已适配 | 上游只改定位器(没新增语义), Windows 需按新二进制重新定位 → 177 站点; `.text` 尾洞缩到 58B, cave 类全迁 `.agi49h` |
 | v1.5.27 | 已适配 | 上游新增 `auto_resume_disable`(关跨进程自动恢复) → 178 站点; pending/site53/site54 定位全部动态化; 折叠块 header 修复 |
-| v1.5.30 (含上游 v1.5.28) | 已适配 | 178 站点; 符号搬迁 + switch/anchor 漂移; statusline 脚本整份同步 v1.5.30 字段; 模板 v1.5.30 5/5 |
+| v1.5.30 (含上游 v1.5.28) | 已适配 | 180 站点(含 Site#15 statusline 15s 空闲刷新); 符号搬迁 + switch/anchor 漂移; statusline 脚本整份同步 v1.5.30 字段; 模板 v1.5.30 5/5 |
 
 ## v1.5.19 的 3 个新语义域(仍在生效)
 
@@ -127,10 +127,27 @@ $env:AGY_PROBE_DUMP=<dir>; python -u -X utf8 win\probe_agy_win.py live [--ka-wai
   (基址变 rdx); K2 桩迁 `.agi49h +0x600` —— 短 magic(`K2\x01`)全局搜会大量假阳性,
   幂等一律按 `jmp` 目标反查。
 - **新能力**: `registry.verify_anchor` 接受一组 hex 锚点(任一命中即通过), 给多形态验证用。
-- **验证**: diag 74 配置 OK=74 → `--apply` 178 站 → 二次 apply 幂等(SHA 不变/0 写入)
-  → revert 与 stock 逐字节一致 → `--version` 1.5.30 exit0 → `--probe` 178/178 →
+- **验证**: diag 74 配置 OK=74 → `--apply` 180 站 → 二次 apply 幂等(SHA 不变/0 写入)
+  → revert 与 stock 逐字节一致 → `--version` 1.5.30 exit0 → `--probe` 180/180 →
   live 全绿(SessionId / keepalive(state=1,left=12) / 512K / DEC2031 237→254 + 浅色代码主题 /
   `/thinking off|on` 正交) → 模板 5/5 → `blocked_keep` 37/37。
-- **仍未移植**: `Site#15` statusline 15s 空闲刷新(上游 `7aeb42c`/`ac23edb`)。需要往
-  `.text` 之外的桩注入再回调 Go(`userInputLoop` 27KB 事件循环 + `selectgo` 9 case),
-  GC 栈映射风险高, 而功能只是"空闲时刷新状态栏", 故留待单独逆向。
+- **Site#15 已移植**(上游 `7aeb42c`/`ac23edb`, 178 → 180 站点): `userInputLoop` 的 500ms
+  ticker case 里做 15s 空闲 statusline 刷新。ticker case 的索引不写死, 与上游同构地按
+  select 链推: `mov eax,500ms; call time.NewTicker; mov [rsp+T],rax` → `Ticker.C` 槽 →
+  该 channel 写进 `cas0 + 16*k` 的落点 → `k` → 分派链 `cmp rax,k; je handler`。
+  handler 首指令(8B `mov rcx,[rsp+0xbe8]`)整条换成 jmp 到 `.agi49h +0x620` 的门控桩:
+  `runner != nil && !disabled && time.Since(lastRun) >= 15s` → `triggerStatusLineUpdate`
+  (桩里 reload manager 后调用, 不在栈上跨调用持有堆指针), 再回放首指令跳回 `handler+8`。
+  桩头带 `S15\x01` + 首指令字节, 已补丁形态从桩头取原字节重建并逐字节比对(幂等)。
+  实测: 空闲 55s 内 4 次刷新, Δ=15.36/15.51/14.99/15.51s; stock 同场景 0 次。
+- **外围脚本补同步**(v1.5.30 收尾): `hub-wrapper_win.sh` 之前停在旧上游(网关默认开、用正则扫整个
+  `$*` 判断 `--settings` —— prompt 文本里出现 `--hub`/`modelProvider` 会误触发)。现按上游
+  `999468f`/`0f78ecf`/`9f6b6ce`/`c5baf66` 整份复制, 只保留 2 处 Windows 适配(agy-bin 回退路径、
+  删 Keychain 块): 网关仅由内联 `--settings`/`--hub`/`AGY_LOCAL_GATEWAY=on` 触发, jq 改写顶层
+  `modelProvider`, 内联模型名注入 `--model=`, `config.json` 的 models.list 优先于内置目录。
+- **Windows 自带回归测试**(`win/tests/`, 不复用上游): `test_upgrade.py`(x64codec / 包装器 /
+  状态栏 / ACP 模型名)、`test_maintenance.py`(演练不删调用方文件 / CLI 人话报错 / 形状指纹 /
+  模板槽位)、`test_inspect_styles.py`(symdis 坏文件不吐 traceback)。`python -m unittest
+  discover -s win/tests` → 23 tests OK(2 skip 带理由: win 无 doctor、无 `_rehearsal_result`)。
+  顺带修了两个 win 侧既有 bug: `rehearse` 曾直接 `rmtree` 调用方 `--dir`(上游语义是只在私有
+  子目录里清理); `probe_agy_win` 引用了 `capture_prompt.REPO` 而 win 副本没定义(补 `REPO`)。

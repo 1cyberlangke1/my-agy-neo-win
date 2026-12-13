@@ -1207,3 +1207,247 @@ def _resolve_command_elbow_reply(data: bytes, funcs: dict, cfg: dict) -> list:
     new_disp = struct.pack("<i", reply_disp)
     return [({"id": cfg["id"], "domain": cfg.get("domain", ""), "note": cfg.get("note", "")},
              elbow_style + 4, new_disp)]
+
+
+# ---------------------------------------------------------------------------
+# Site #15(statusline-refresh): 15s 空闲刷新状态栏。
+#
+# 上游 macOS(v1.5.26+)把 500ms ticker case 的 56B handler 原地改成门控, 命中就 triggerStatusLineUpdate,
+# 然后跳到与它逐字节等价的"孪生 handler"继续跑。x64 这份编译器输出里 ticker case 与相邻 case 也是
+# 一对逐字节相同的 handler, 但函数体内没有 >=8B 的 INT3 空洞 -> 门控放 .agi49h 追加段
+# (与 #3a2/#3a3/#2 同一手法, 已在 live 验证可 call Go), 原地只把 handler 首指令换成 jmp,
+# 桩里门控后回放该指令再跳回 handler+8。语义与上游一致: 每 500ms tick 检查, 距上次刷新 >=15s 才刷。
+#
+# ticker case 的索引不写死: 与上游一样按 select 的 case 数组推 —— NewTicker 槽 -> Ticker.C 槽 ->
+# 该 channel 写进 cas0 + 16*k 的落点 -> k, 再拿 k 去分派链里取 handler。case 顺序变了也不会打错地方。
+_S15_STUB_DELTA = 0x620          # .agi49h 段内偏移(#2 桩止于 0x614, 0x620 起空闲)
+_S15_IDLE_NS = 15_000_000_000    # 上游 gate 的 15s
+_S15_TICK_NS = 500_000_000       # 上游 ticker 的 500ms
+_S15_HDR = 0x20                  # 桩头: magic(4) + 首指令长度(1) + 首指令(<=27), 门控从 +0x20 开始
+_S15_MAGIC = b"S15\x01"
+
+
+def _resolve_site15_statusline(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """Site #15: userInputLoop 的 500ms ticker case 里做 15s 空闲 statusline 刷新(上游 v1.5.26+ 语义)。
+
+    input=PE 字节 + 符号边界; output=[(桩站点, 桩字节), (门控站点, handler 首指令替换)];
+    预期=stock/已补丁两种形态幂等; 结构不符(符号/字段/ticker case/分派链)直接报错, 不盲打。
+    """
+    for sym in ("userInputLoop", "triggerStatusLineUpdate", "StatusLineRunnerRun", "timeSince"):
+        if sym not in funcs:
+            raise PatchError(f"[#15] 缺少符号 {sym}")
+    from capstone import CS_ARCH_X86, CS_MODE_64, Cs
+    from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
+
+    secs = pe_backend.parse_pe_sections(data)
+    rva = lambda off: pe_backend.file_off_to_rva(secs, off)
+    u0, u1 = funcs["userInputLoop"]
+    t0, t1 = funcs["triggerStatusLineUpdate"]
+    r0, r1 = funcs["StatusLineRunnerRun"]
+    since_off = funcs["timeSince"][0]
+
+    # 1) StatusLineRunner.Run 里唯一 `call time.Since`, 紧邻三条时间字段加载给出 wall/ext/loc。
+    calls = [
+        k for k in range(r0, r1 - 5)
+        if data[k] == 0xE8 and k + 5 + struct.unpack_from("<i", data, k + 1)[0] == since_off
+    ]
+    if len(calls) != 1:
+        raise PatchError(f"[#15] Run 内 `call time.Since` 命中 {len(calls)} 处(期望1)")
+    seq = bytes(data[calls[0] - 12 : calls[0]])
+    if seq[0:3] != b"\x48\x8b\x5a" or seq[4:7] != b"\x48\x8b\x4a" or seq[8:11] != b"\x48\x8b\x42":
+        raise PatchError(f"[#15] Run 的时间字段加载形态变了: {seq.hex()}")
+    ext, loc, wall = seq[3], seq[7], seq[11]
+
+    # 2) Run 的 disabled 标志(唯一 `cmp byte [rdx+disp],0`)。
+    dis = [
+        (k, data[k + 2]) for k in range(r0, calls[0] - 3)
+        if data[k] == 0x80 and 0x78 <= data[k + 1] <= 0x7F and data[k + 3] == 0
+    ]
+    if len(dis) != 1:
+        raise PatchError(f"[#15] Run 内 disabled 判定命中 {len(dis)} 处(期望1)")
+    disabled = dis[0][1]
+
+    # 3) triggerStatusLineUpdate 里的 runner 字段(唯一 `mov rsi,[rdx+disp32]`)。
+    runs = [
+        struct.unpack_from("<I", data, k + 3)[0]
+        for k in range(t0, t1 - 6)
+        if bytes(data[k : k + 3]) == b"\x48\x8b\xb2"
+    ]
+    if len(runs) != 1:
+        raise PatchError(f"[#15] triggerStatusLineUpdate 内 runner 字段命中 {len(runs)} 处(期望1)")
+    runner = runs[0]
+
+    # 4) 反汇编 userInputLoop, 按指令语义找 ticker 槽 -> channel 槽 -> case 索引 -> handler。
+    md = Cs(CS_ARCH_X86, CS_MODE_64)
+    md.detail = True
+    ins = list(md.disasm(bytes(data[u0:u1]), _IMAGE_BASE + rva(u0)))
+
+    def mem(op_ins, i: int = 0):
+        """取单基址 `[base+disp32]` 操作数。output=(base 名, disp) 或 None。"""
+        if i >= len(op_ins.operands):
+            return None
+        op = op_ins.operands[i]
+        if op.type != X86_OP_MEM or op.mem.base == 0 or op.mem.index != 0:
+            return None
+        return op_ins.reg_name(op.mem.base), op.mem.disp
+
+    def reg(op_ins, i: int = 0):
+        """取寄存器操作数名。output=寄存器名 或 None。"""
+        if i >= len(op_ins.operands) or op_ins.operands[i].type != X86_OP_REG:
+            return None
+        return op_ins.reg_name(op_ins.operands[i].reg)
+
+    # 4a) NewTicker: `mov eax,500ms; call time.NewTicker; mov [rsp+T],rax`。
+    ticks = [
+        i for i in range(len(ins) - 2)
+        if ins[i].mnemonic == "mov" and reg(ins[i], 0) == "eax"
+        and ins[i].operands[1].type == X86_OP_IMM and ins[i].operands[1].imm == _S15_TICK_NS
+        and ins[i + 1].mnemonic == "call"
+        and ins[i + 2].mnemonic == "mov" and reg(ins[i + 2], 1) == "rax"
+        and (m := mem(ins[i + 2])) is not None and m[0] == "rsp"
+    ]
+    if len(ticks) != 1:
+        raise PatchError(f"[#15] 500ms NewTicker 形态命中 {len(ticks)} 处(期望1)")
+    tick_slot = mem(ins[ticks[0] + 2])[1]
+
+    # 4b) ticker.C: `mov rX,[rsp+T]; mov rX,[rX]; mov [rsp+C],rX`。
+    chans = []
+    for i in range(len(ins) - 2):
+        a = mem(ins[i], 1)
+        r = reg(ins[i], 0)
+        if not a or a != ("rsp", tick_slot) or not r:
+            continue
+        if ins[i + 1].mnemonic != "mov" or mem(ins[i + 1], 1) != (r, 0) or reg(ins[i + 1], 0) != r:
+            continue
+        c = mem(ins[i + 2], 0)
+        if ins[i + 2].mnemonic == "mov" and c and c[0] == "rsp" and reg(ins[i + 2], 1) == r:
+            chans.append(c[1])
+    if len(chans) != 1:
+        raise PatchError(f"[#15] Ticker.C 槽命中 {len(chans)} 处(期望1)")
+    chan_slot = chans[0]
+
+    # 4c) cas0: `call` 后紧跟 `test rax,rax`; 最近的 `lea rax,[rsp+B]` 就是 case 数组基址。
+    #     用户 loop 里可能不止一个 select -> 用 ticker channel 的 case 落点筛出唯一一致的那个。
+    sels = []
+    for i in range(1, len(ins) - 1):
+        if ins[i].mnemonic != "call" or ins[i + 1].mnemonic != "test" or reg(ins[i + 1], 0) != "rax":
+            continue
+        for j in range(i - 1, max(-1, i - 17), -1):
+            if ins[j].mnemonic == "lea" and reg(ins[j], 0) == "rax":
+                m = mem(ins[j], 1)
+                if m and m[0] == "rsp":
+                    sels.append((i, m[1]))
+                break
+
+    # 4d) ticker channel 写进 case 数组的哪个 16B 槽 -> case 索引。
+    def _cases_for(base: int) -> list[int]:
+        out = []
+        for i in range(len(ins) - 1):
+            a = mem(ins[i], 1)
+            r = reg(ins[i], 0)
+            if not a or a != ("rsp", chan_slot) or not r:
+                continue
+            e = mem(ins[i + 1], 0)
+            if ins[i + 1].mnemonic != "mov" or not e or e[0] != "rsp" or reg(ins[i + 1], 1) != r:
+                continue
+            if e[1] < base or (e[1] - base) % 16:
+                continue
+            out.append((e[1] - base) // 16)
+        return out
+
+    picks = []
+    for _i, b in sels:
+        got = _cases_for(b)
+        if len(got) == 1 and got[0] <= 63:
+            picks.append((b, got[0]))
+    if len(picks) != 1:
+        raise PatchError(f"[#15] selectgo/ticker case 组合命中 {picks} (期望1)")
+    base, case_index = picks[0]
+
+    # 4e) 分派链: `cmp rax,case_index; je handler`。
+    targets = [
+        ins[i + 1].operands[0].imm for i in range(len(ins) - 1)
+        if ins[i].mnemonic == "cmp" and reg(ins[i], 0) == "rax"
+        and ins[i].operands[1].type == X86_OP_IMM and ins[i].operands[1].imm == case_index
+        and ins[i + 1].mnemonic == "je" and ins[i + 1].operands[0].type == X86_OP_IMM
+    ]
+    if len(targets) != 1:
+        raise PatchError(f"[#15] case {case_index} 分派命中 {len(targets)} 处(期望1)")
+    handler_rva = targets[0] - _IMAGE_BASE
+    handler_fo = pe_backend.rva_to_file_off(secs, handler_rva)
+    if handler_fo is None or not (u0 <= handler_fo < u1):
+        raise PatchError(f"[#15] 分派目标不在 userInputLoop 内: {handler_rva:#x}")
+
+    # 5) handler 首指令(必须 >=5B 才能整条换成 jmp); 已补丁形态从桩头取原字节。
+    leaf_raw, leaf_rva, _hdr = _ensure_leaf_section(data)
+    stub_fo = leaf_raw + _S15_STUB_DELTA
+    stub_rva = leaf_rva + _S15_STUB_DELTA
+    gate_rva = stub_rva + _S15_HDR
+    first = next(md.disasm(bytes(data[handler_fo : handler_fo + 16]), _IMAGE_BASE + handler_rva))
+    patched = first.mnemonic == "jmp" and first.operands[0].type == X86_OP_IMM \
+        and first.operands[0].imm - _IMAGE_BASE == gate_rva
+    if patched:
+        if bytes(data[stub_fo : stub_fo + 4]) != _S15_MAGIC:
+            raise PatchError(f"[#15] 桩头 magic 不对: {data[stub_fo:stub_fo + 4].hex()}")
+        n = data[stub_fo + 4]
+        replay = bytes(data[stub_fo + 5 : stub_fo + 5 + n])
+    else:
+        n = first.size
+        replay = bytes(data[handler_fo : handler_fo + n])
+    if not 5 <= n <= 27:
+        raise PatchError(f"[#15] handler 首指令长度 {n} 不在 5..27")
+
+    # 6) 桩: 门控 15s -> triggerStatusLineUpdate, 回放首指令再跳回 handler+n。
+    mgrs = [
+        struct.unpack_from("<I", data, k + 4)[0]
+        for k in range(u0, u0 + 0x80)
+        if bytes(data[k : k + 4]) == b"\x48\x89\x84\x24"
+    ]
+    if not mgrs:
+        raise PatchError("[#15] userInputLoop 序言里找不到 manager 槽")
+    mgr = mgrs[0]
+    mgr_load = b"\x48\x8b\x84\x24" + struct.pack("<I", mgr)        # mov rax,[rsp+MGR]
+    blk = _X64Block(gate_rva)
+    blk.raw(mgr_load)
+    blk.raw(b"\x48\x85\xc0")                                       # test rax,rax
+    blk.jcc("e", "cont")
+    blk.raw(b"\x48\x8b\x80" + struct.pack("<I", runner))           # mov rax,[rax+runner]
+    blk.raw(b"\x48\x85\xc0")
+    blk.jcc("e", "cont")
+    blk.raw(b"\x80\xb8" + struct.pack("<I", disabled) + b"\x00")   # cmp byte [rax+disabled],0
+    blk.jcc("ne", "cont")
+    blk.raw(b"\x48\x8b\x88" + struct.pack("<I", loc))              # mov rcx,[rax+loc]
+    blk.raw(b"\x48\x8b\x98" + struct.pack("<I", ext))              # mov rbx,[rax+ext]
+    blk.raw(b"\x48\x8b\x80" + struct.pack("<I", wall))             # mov rax,[rax+wall]
+    blk.call(rva(since_off))                                       # time.Since(lastRun)
+    blk.raw(b"\x48\xba" + struct.pack("<Q", _S15_IDLE_NS))         # mov rdx,15s
+    blk.raw(b"\x48\x39\xd0")                                       # cmp rax,rdx
+    blk.jcc("l", "cont")
+    blk.raw(mgr_load)
+    blk.call(rva(t0))                                              # triggerStatusLineUpdate(mgr)
+    blk.label("cont")
+    blk.raw(replay)
+    blk.jmp(handler_rva + n)
+    stub = _S15_MAGIC + bytes([n]) + replay.ljust(_S15_HDR - 5, b"\x00") + blk.build()
+    if _S15_STUB_DELTA + len(stub) > 0x800:
+        raise PatchError(f"[#15] 桩 {len(stub)}B 超出 .agi49h 段尾")
+    redirect = b"\xe9" + struct.pack("<i", gate_rva - (handler_rva + 5)) + x64codec.nop(n - 5)
+
+    # 7) 幂等: 原位置只接受 stock 首指令或本桩的 jmp; 桩槽只接受空(0/CC)或同一份桩。
+    cur = bytes(data[handler_fo : handler_fo + n])
+    if cur not in (replay, redirect):
+        raise PatchError(f"[#15] handler 首 {n}B 漂移: {cur.hex()}")
+    cur_stub = bytes(data[stub_fo : stub_fo + len(stub)])
+    if cur_stub and cur_stub != stub and any(b not in (0x00, 0xCC) for b in cur_stub):
+        raise PatchError(f"[#15] .agi49h +0x{_S15_STUB_DELTA:x} 被占用: {cur_stub[:16].hex()}")
+    if patched and cur_stub != stub:
+        raise PatchError("[#15] 已补丁形态下桩字节与重建结果不一致")
+    return [
+        ({"id": "statusline_idle_refresh_stub", "domain": "statusline-refresh",
+          "note": f"#15 门控桩(.agi49h +0x{_S15_STUB_DELTA:x}): runner 非空且 time.Since(lastRun)>=15s -> "
+                  f"triggerStatusLineUpdate(manager); 回放 handler 首指令后跳回 +{n}"},
+         stub_fo, stub),
+        ({"id": "statusline_idle_refresh_gate", "domain": "statusline-refresh",
+          "note": f"#15 ticker case {case_index} handler 首 {n}B({replay.hex()}) -> jmp 门控桩"},
+         handler_fo, redirect),
+    ]
