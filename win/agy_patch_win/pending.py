@@ -529,6 +529,11 @@ def _resolve_site49h(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tup
     if len(starts) == 1:
         block_fo, core_at = starts[0]
         stock = bytes(data[block_fo:core_at + len(core) + 8])
+    elif len(hits) == 1:
+        # v1.5.30: 核心前导的 mov rcx 已被 0x400 字节清零循环隔开(>16B), 核心自身单独成块:
+        # 叶子自己写 rcx=RGBA 类型描述符 + rdi=&rgba[stage], 回跳到核心之后(lea rax,[rsp+0xb08])。
+        block_fo = core_at = hits[0]
+        stock = bytes(data[core_at:core_at + len(core)])
     elif not hits:
         # 已补丁: runningLightAt 内唯一一条跳到 .agi49h 的 jmp
         _lr, _lv, _lh = _ensure_leaf_section(data)
@@ -540,7 +545,11 @@ def _resolve_site49h(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tup
         if len(cands) != 1:
             raise PatchError(f"[site49h] 已补丁形态下 jmp 命中 {len(cands)} 处(期望1)")
         block_fo = cands[0]
-        stock = bytes(28)
+        # 重定向长度 = jmp(5) + 尾部 NOP 数; 不能写死(块大小随版本变)
+        _n = 0
+        while data[block_fo + 5 + _n] == 0x90:
+            _n += 1
+        stock = bytes(5 + _n)
     else:
         raise PatchError(f"[site49h] DimFg 核心命中 {len(hits)} 处")
     back_rva = rva(block_fo) + len(stock)
@@ -1060,3 +1069,43 @@ def _resolve_site51(data: bytes, funcs: dict[str, tuple[int, int]],
                      "note": f"没有下一步的原出口 -> 先问答案是否仍为空({ins.mnemonic} 换成 jmp 桩)"},
                     fo, x64codec.jmp_rel32(site_rva, stub_rva) + b"\x90"))
     return out
+
+def _resolve_pending_ellipsis(data: bytes, funcs: dict, cfg: dict) -> list[tuple[dict, int, bytes]]:
+    """#50a/#50b/#50c: 把待办行里 "..." 的 lea 改指向已有的 "…"(3 字节 UTF-8), 等长改 disp32。
+
+    input=字节 + 符号表 + cfg(symbol/nth); output=[(站点, disp32 的 fo, 新 disp)];
+    预期=同函数内第 nth 个 lea->("..." 或 "…") 都算(幂等), 结构不符报错。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    sym = cfg["symbol"]
+    nth = int(cfg.get("nth", 0))
+    if sym not in funcs:
+        raise PatchError(f"[{cfg['id']}] 缺少符号 {sym}")
+    f0, f1 = funcs[sym]
+    # "…" 只在 .rdata 里找(避免命中 .text 代码里偶然的 E2 80 A6 假阳性); 3 字节定长读, 任何一个都行。
+    rdata = next((s for s in secs if s.name == ".rdata"), None)
+    if rdata is None:
+        raise PatchError(f"[{cfg['id']}] 缺少 .rdata 段")
+    ell = data.find(b"\xe2\x80\xa6", rdata.raw_ptr, rdata.raw_ptr + rdata.raw_size)
+    if ell < 0:
+        raise PatchError(f"[{cfg['id']}] .rdata 里找不到 \"…\"")
+    ell_va = _IMAGE_BASE + pe_backend.file_off_to_rva(secs, ell)
+    hits: list[int] = []
+    k = f0
+    while k < f1 - 7:
+        # 只认 `lea rdi,[rip+disp]`(48 8d 3d): concatstring 的 2 号串参数, 也就是省略号本身。
+        # `lea r8,[rip+...]`(4c 8d 05) 是 site50 的分隔串, 不能算进来(否则与之冲突)。
+        if data[k : k + 3] == b"\x48\x8d\x3d":
+            disp = struct.unpack_from("<i", data, k + 3)[0]
+            tfo = pe_backend.rva_to_file_off(secs, pe_backend.file_off_to_rva(secs, k) + 7 + disp)
+            if tfo is not None and bytes(data[tfo:tfo + 3]) in (b"...", b"\xe2\x80\xa6"):
+                hits.append(k)
+            k += 7
+        else:
+            k += 1
+    if len(hits) <= nth:
+        raise PatchError(f"[{cfg['id']}] lea->省略号命中 {len(hits)} 处, 取不到第 {nth} 个")
+    k = hits[nth]
+    new_disp = ell_va - (_IMAGE_BASE + pe_backend.file_off_to_rva(secs, k) + 7)
+    return [({"id": cfg["id"], "domain": cfg.get("domain", ""), "note": cfg.get("note", "")},
+             k + 3, struct.pack("<i", new_disp))]

@@ -34,21 +34,25 @@ def _resolve_site7b(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     """
     secs = pe_backend.parse_pe_sections(data)
     IB = 0x140000000
-    sym = "applyFeatureProviderCheckpointOverrideConfig"
-    if sym not in funcs:
-        raise PatchError(f"#7b 缺少符号 {sym}")
-    f0, f1 = funcs[sym]
+    # v1.5.30: MergeConfigsDedup 调用被搬进共享 helper applyCheckpointExperimentOverride;
+    # 老版本仍在 applyFeatureProviderCheckpointOverrideConfig 里。两个都搜, 取实际命中的那个。
+    syms = [s for s in ("applyCheckpointExperimentOverride", "applyFeatureProviderCheckpointOverrideConfig") if s in funcs]
+    if not syms:
+        raise PatchError("#7b 缺少符号 applyCheckpointExperimentOverride / applyFeatureProviderCheckpointOverrideConfig")
+    ranges = [funcs[s] for s in syms]
 
     anchor = b"\x48\x89\xc1\x48\x8d\x05"          # mov rcx,rax; lea rax,[rip+disp32]
     magic = b"S7B\x01"
     stub_len_code = 31
-    hits, pos = [], f0
-    while True:
-        k = data.find(anchor, pos, f1)
-        if k < 0:
-            break
-        hits.append(k)
-        pos = k + 1
+    hits = []
+    for f0, f1 in ranges:
+        pos = f0
+        while True:
+            k = data.find(anchor, pos, f1)
+            if k < 0:
+                break
+            hits.append(k)
+            pos = k + 1
     if len(hits) > 1:
         raise PatchError(f"#7b 锚点命中 {len(hits)} 处(期望1): {[hex(h) for h in hits]}")
 
@@ -319,3 +323,39 @@ def _resolve_auto_update_disable(data: bytes, funcs: dict[str, tuple[int, int]])
           "note": "auto-update: triggerUpdateShared -> 一律走 disabled 出口(后台静默更新关闭, 手动 agy update 不受影响; 上游 999468f)"},
          patch_off, patched + b"\x90\x90\x90"),
     ]
+
+
+def _resolve_auto_resume(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """auto-resume(上游 54aa7c9): InterruptedConversationIDs 直接返回 nil slice。
+
+    input=PE 字节 + 符号表; output=[(站点, 函数入口 fo, 字节)]; 预期=幂等, 结构不符报错。
+
+    stock:   lea r12,[rsp-x] ; cmp r12,[r14+0x10] ; jbe morestack ; push rbp ; ...
+    patched: xor eax,eax ; xor ebx,ebx ; xor ecx,ecx ; ret ; nop*
+    语义与上游一致(nil slice = ptr/len/cap 全 0)。只返回常量、不碰栈,
+    跳过 morestack 检查也安全; PC 仍落在本函数内, GC 栈扫描不会遇到未知 PC。
+    """
+    sym = "interruptedConversationIDs"
+    if sym not in funcs:
+        raise PatchError(f"[#auto-resume] 缺少符号 {sym}")
+    f0, f1 = funcs[sym]
+    head = bytes(data[f0 : f0 + 24])
+    patched_head = b"\x31\xc0\x31\xdb\x31\xc9\xc3"      # xor eax,eax; xor ebx,ebx; xor ecx,ecx; ret
+    if head.startswith(patched_head):
+        # 已补丁形态: 长度 = 7B 代码 + 尾部 nop 填充
+        n = len(patched_head)
+        while data[f0 + n] == 0x90:
+            n += 1
+        return [({"id": "auto_resume_disable", "domain": "auto-resume",
+                  "note": "auto-resume: InterruptedConversationIDs 返回 nil slice(已补丁形态)"},
+                 f0, bytes(data[f0 : f0 + n]))]
+    j = head.find(b"\x0f\x86")                          # jbe rel32 = morestack 检查
+    if not (0 <= j <= 16):
+        raise PatchError(f"[#auto-resume] 函数头找不到 morestack 检查: {head[:16].hex()}")
+    hdr = j + 6
+    if hdr < len(patched_head) or hdr > f1 - f0:
+        raise PatchError(f"[#auto-resume] 函数头长度异常: hdr={hdr}")
+    patched = patched_head + b"\x90" * (hdr - len(patched_head))
+    return [({"id": "auto_resume_disable", "domain": "auto-resume",
+              "note": "auto-resume(上游 54aa7c9) InterruptedConversationIDs -> 返回 nil slice, 禁用跨进程重启自动恢复"},
+             f0, patched)]

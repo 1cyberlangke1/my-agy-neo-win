@@ -171,6 +171,8 @@ def locate_target_functions_pe(data: bytes | bytearray) -> dict[str, tuple[int, 
         result = {k: tuple(v) for k, v in cached.items() if v is not None}
         if "pendingLineView" not in result and "pendingLineLayout" in result:
             result["pendingLineView"] = result["pendingLineLayout"]
+        if "isMonitorEnabled" not in result and "isMonitorEnabledCore" in result:
+            result["isMonitorEnabled"] = result["isMonitorEnabledCore"]
         return result
 
     sections = parse_pe_sections(data)
@@ -207,6 +209,13 @@ def locate_target_functions_pe(data: bytes | bytearray) -> dict[str, tuple[int, 
                 break
 
     missing = set(patch_agy.TARGET_SYMBOLS) - set(found)
+    # v1.5.27 把 modelutils.SubagentModelsFromAvailableModels 改成小写方法
+    # modelutils.subagentModelsFromAvailableModels; 按等价符号补位(幂等, 旧版不走这条)。
+    if "subagentModelsFromAvailable" in missing:
+        _alt = locate_symbols_pe(data, {"modelutils.subagentModelsFromAvailableModels"})
+        if "modelutils.subagentModelsFromAvailableModels" in _alt:
+            found["subagentModelsFromAvailable"] = _alt["modelutils.subagentModelsFromAvailableModels"]
+            missing.discard("subagentModelsFromAvailable")
     if missing:
         raise RuntimeError(f"Windows 版缺失目标符号: {sorted(missing)}")
     # v1.5.19+ 上游把 pendingLineView 重构成 pendingLineLayout(6 寄存器返回 + scroll indicator)。
@@ -214,6 +223,10 @@ def locate_target_functions_pe(data: bytes | bytearray) -> dict[str, tuple[int, 
     # 让同一套站点在 v1.5.18(pendingLineView) 与 v1.5.19+(pendingLineLayout) 上都能定位。
     if "pendingLineView" not in found and "pendingLineLayout" in found:
         found["pendingLineView"] = found["pendingLineLayout"]
+    # v1.5.24 把 agent_monitoring.isMonitorEnabled 挪到 monitors/go/core.isMonitorEnabled;
+    # sites_win.json 里的站点仍用旧名字, 这里做等价别名(幂等)。
+    if "isMonitorEnabled" not in found and "isMonitorEnabledCore" in found:
+        found["isMonitorEnabled"] = found["isMonitorEnabledCore"]
     cache.setdefault("pclntab", {})[hdr_key] = {
         k: (list(found[k]) if k in found else None) for k in all_keys
     }

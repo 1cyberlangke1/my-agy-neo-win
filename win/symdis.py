@@ -20,6 +20,12 @@ from capstone.x86 import X86_OP_IMM
 
 PATH = r"C:\Users\35317\AppData\Local\agy\bin\agy.exe"
 
+# --binary 覆盖默认路径(分析沙箱副本时必须用, 否则读到的是安装版)
+if "--binary" in sys.argv:
+    _i = sys.argv.index("--binary")
+    PATH = sys.argv[_i + 1]
+    del sys.argv[_i:_i + 2]
+
 data = open(PATH, "rb").read()
 secs = pe_backend.parse_pe_sections(data)
 pcln = pe_backend.find_pclntab(data, secs)

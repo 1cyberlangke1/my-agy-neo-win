@@ -8,6 +8,9 @@
  "auto_compact_default_512k_leaf": [
   "0ac130360db28fb2"
  ],
+ "auto_resume_disable": [
+  "3886408faf21382f"
+ ],
  "auto_update_disable": [
   "9b909c68f8d0c006"
  ],
@@ -57,7 +60,8 @@
   "668ceb43687e363e"
  ],
  "command_elbow_48a_reply_style": [
-  "fc62a319d691b3db"
+  "fc62a319d691b3db",
+  "e85631c4b39a6e2b"
  ],
  "command_elbow_48b_reply_style": [
   "d1dc457e6f4f6127"
@@ -97,12 +101,16 @@
   "a9a574b68aef8137"
  ],
  "keepalive_field_consumer_nil": [
-  "a2d3aa5dd8c667c1"
+  "a2d3aa5dd8c667c1",
+  "ee96d2fb23d9884a",
+  "c1798fffd3d37600"
  ],
  "keepalive_field_inject": [
   "5c21acc962a75b39",
   "897bd5cacc0c0c61",
-  "2ca94b16a34dfb79"
+  "2ca94b16a34dfb79",
+  "2f033a7717dd8810",
+  "2256f521498aff4d"
  ],
  "keepalive_gateway_models_guard": [
   "3efc485072d6bb31"
@@ -112,10 +120,12 @@
   "e4a6a0577479b2b4"
  ],
  "keepalive_nil_provider_routing": [
-  "f2e1a0c880d2c4fb"
+  "f2e1a0c880d2c4fb",
+  "575e46622a0255e1"
  ],
  "keepalive_nil_provider_stub": [
-  "6bdfc13e6d76cd42"
+  "6bdfc13e6d76cd42",
+  "e4a6a0577479b2b4"
  ],
  "keepalive_ping_exhausted": [
   "8550d48481c1f901"
@@ -160,7 +170,8 @@
  "leaf_section_image": [
   "e4a6a0577479b2b4",
   "ba3e12fe2f3a10ec",
-  "52a0336a635e0509"
+  "52a0336a635e0509",
+  "554633b2e4d76df3"
  ],
  "light_band_step_default_49g": [
   "452f7c2e0aeaeebb"
@@ -178,15 +189,23 @@
  "pending_ellipsis_fit1": [
   "bc660104c9c07860",
   "8fd7edd5546f7eaa",
-  "140e77478432293f"
+  "140e77478432293f",
+  "6a041e62f2940872",
+  "8f67ee289ea8d9b5"
  ],
  "pending_ellipsis_fit2": [
   "b0e1f8ea9dceccb0",
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "a3b22774193affb8",
+  "4d4af3a651bc72e3",
+  "71ab0e84d0f08243"
  ],
  "pending_ellipsis_pv": [
   "82e156c0a391a872",
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "cbb3e01170a3df87",
+  "935435d6bdc216a6",
+  "c0fb93030676a3d5"
  ],
  "pending_frame_single_space_49i": [
   "7d07dbcc16f8af36"
@@ -269,11 +288,15 @@
  "site49_logo_rows_to_frames": [
   "8fb9a4d6682f0bee",
   "0c6f798b382424aa",
-  "dce2b80c7dbd3104"
+  "dce2b80c7dbd3104",
+  "a81c5d06d58b3202",
+  "9183d5967190aee6"
  ],
  "site49_spinner_slice": [
   "e4a6a0577479b2b4",
-  "2e91074dfd063785"
+  "2e91074dfd063785",
+  "18b206177a9006a2",
+  "1ebca23d58b26048"
  ],
  "site49_theme_gate": [
   "98c4b7ee2e337591",
@@ -285,14 +308,16 @@
  ],
  "site49h_redirect": [
   "c8eaaecc41e9c510",
-  "971588e814cc5a5d"
+  "971588e814cc5a5d",
+  "6954990c664c385c"
  ],
  "site49h_stage_color_leaf": [
   "e4a6a0577479b2b4"
  ],
  "site49j_pending_row_twice": [
   "cdd950855ef7f0ab",
-  "d226ac96f220c7ea"
+  "d226ac96f220c7ea",
+  "f2f19cb61baf3c1f"
  ],
  "site49j_reserve_stub": [
   "e4a6a0577479b2b4"
@@ -418,7 +443,8 @@
   "a94520e7295f99bf"
  ],
  "site56_verbs_table": [
-  "cc9c7f9d3ef25d1f"
+  "cc9c7f9d3ef25d1f",
+  "103c240192cf78ce"
  ],
  "site58_leaves": [
   "316b4d856b0f1659"
@@ -454,7 +480,8 @@
   "fb66880b77c59257"
  ],
  "sticky_header_pin_height_31a": [
-  "6bf75011f6f9116c"
+  "6bf75011f6f9116c",
+  "fca62fa74d7aa15b"
  ],
  "subagentModelsGate_bypass": [
   "668ceb43687e363e"
@@ -480,45 +507,62 @@
  "tool_mark_markBackground_@+0x29": [
   "29388b780885e423",
   "ef5c6b086735de1e",
-  "e00f50e2097db429"
+  "e00f50e2097db429",
+  "25730184fb2b0dcd",
+  "ca92e6672c982e6f"
  ],
  "tool_mark_markBackground_@+0xae": [
   "ce9c74aa62b957a6",
   "0196ed50347f75a0",
-  "70cebd9638c7e680"
+  "70cebd9638c7e680",
+  "0d48dda7164f0ea5",
+  "7bc5b364aea68343"
+ ],
+ "tool_mark_markMilestone_@+0x3c1": [
+  "7d9c70a80f3edd00"
  ],
  "tool_mark_markMilestone_@+0x3ee": [
   "e4a6a0577479b2b4",
   "2d560210fe389b0f",
-  "668ceb43687e363e"
+  "668ceb43687e363e",
+  "185b5ad1d09fe85c"
  ],
  "tool_mark_markRunningDot_@+0x34": [
   "784a09f216a9941b",
   "3892494364bc939d",
-  "0216b2cc97e8bbbd"
+  "0216b2cc97e8bbbd",
+  "e4a6a0577479b2b4",
+  "1237812b10260db7"
  ],
  "tool_mark_markRunningDot_@+0xb3": [
   "05f5a2c6978f8689",
   "99638526252096a2",
-  "9216282a19b7792b"
+  "9216282a19b7792b",
+  "8d681c97e7ae4f41",
+  "e4a6a0577479b2b4"
  ],
  "tool_mark_markStatus_@+0x154": [
   "b2de49915f0dce5c",
   "c167b9f973fbe065",
-  "ed7dfaa0cb506876"
+  "ed7dfaa0cb506876",
+  "e4a6a0577479b2b4"
  ],
  "tool_mark_markStatus_@+0xd7": [
   "659ca08a9c9f1189",
   "97ece4bbb38a3685",
-  "3dd4e5c2105072e8"
+  "3dd4e5c2105072e8",
+  "e4a6a0577479b2b4"
  ],
  "tool_mark_markStepRow_@+0x278": [
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "de7b83ab79e89b2d",
+  "7408d660889ce6c0"
  ],
  "tool_mark_markStepRow_@+0x469": [
   "e4a6a0577479b2b4",
   "cc9c55893c6da1ea",
-  "c2bb002ebdec0014"
+  "c2bb002ebdec0014",
+  "9c67e936a8b1a722"
  ],
  "tool_mark_markSubagent_@+0x42": [
   "cfa0dc882591655c",
@@ -526,7 +570,11 @@
  ],
  "tool_mark_markSwarmRow_@+0x3bb": [
   "e4a6a0577479b2b4",
-  "6ba8592bdf4c8e72"
+  "6ba8592bdf4c8e72",
+  "0e1842c5bbc32656"
+ ],
+ "tool_mark_markSwarmRow_@+0x3cc": [
+  "1f17fa2acfc08447"
  ],
  "tool_mark_markTask_@+0x15a": [
   "86867601d52f1f6a",
@@ -536,95 +584,124 @@
  "tool_mark_markTask_@+0x1d7": [
   "4d258cd8b7725f5c",
   "b371534adbb33224",
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "6b7dd2b6a51f8ed0",
+  "6ce34f7b20786e57"
  ],
  "tool_mark_markTask_@+0x53": [
   "05f5a2c6978f8689",
   "99638526252096a2",
-  "f6fc04354878d244"
+  "f6fc04354878d244",
+  "8d681c97e7ae4f41",
+  "193b278f7f28bc0a"
  ],
  "tool_mark_markTask_@+0xdd": [
   "e4a6a0577479b2b4",
   "63de7a9bcd984608",
-  "586f198ba5581262"
+  "586f198ba5581262",
+  "002dd1ba966b7e6a"
  ],
  "tool_mark_markTool_@+0x187": [
   "e4a6a0577479b2b4",
-  "6682f31bf5ca8dfe"
+  "6682f31bf5ca8dfe",
+  "140e77478432293f"
  ],
  "tool_mark_markTool_@+0x214": [
   "e4a6a0577479b2b4",
   "25777fd39b93d7b4",
-  "641f12864422b85f"
+  "641f12864422b85f",
+  "c766e3658c0a99ba"
  ],
  "tool_mark_markTool_@+0x293": [
   "e4a6a0577479b2b4",
   "5c814c2090d086c8",
-  "759123ebf295dd81"
+  "759123ebf295dd81",
+  "e852120dac230537",
+  "23abef369bf043bd"
  ],
  "tool_mark_markTool_@+0x313": [
   "e4a6a0577479b2b4",
   "3b0e1a950fd90c70",
-  "012c1f8c0735f23a"
+  "012c1f8c0735f23a",
+  "e183609d0cfcb9e0"
  ],
  "tool_mark_markTool_@+0xeb": [
   "ea02c00b6d4d01a1",
   "b4671531d3785dc7",
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "e02dab84ba6359a5"
  ],
  "tool_mark_markWorkflowAgent_@+0x131": [
   "fbe660c4c5fccd7c",
   "484ce9f9a5ecb4b7",
-  "b61f680265bc4282"
+  "b61f680265bc4282",
+  "7c2badcaeca6a37d",
+  "e4a6a0577479b2b4"
  ],
  "tool_mark_markWorkflowAgent_@+0x1ba": [
   "99045c147c49dc7d",
   "2bb29588bf340e96",
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "de7b83ab79e89b2d",
+  "3a553006ef095ccf"
  ],
  "tool_mark_markWorkflowAgent_@+0x246": [
   "454e034892c116bd",
   "e4a6a0577479b2b4",
-  "6182a308ab7f29c8"
+  "6182a308ab7f29c8",
+  "4ce9f5ce8b1b1298"
  ],
  "tool_mark_markWorkflowAgent_@+0x2d2": [
   "e4a6a0577479b2b4",
-  "c5f526ac6aaea60b"
+  "c5f526ac6aaea60b",
+  "34b78997c63ec1d3"
  ],
  "tool_mark_markWorkflowAgent_@+0xa0": [
   "846be8ac5b94d8cd",
   "b4671531d3785dc7",
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "cc9831429b6f9c03",
+  "0d48dda7164f0ea5"
  ],
  "tool_mark_markWorkflowCall_@+0x181": [
   "e4a6a0577479b2b4",
   "59e10edba4ef16ac",
-  "df59b4fd1ca0738f"
+  "df59b4fd1ca0738f",
+  "74174cf9d8404b87",
+  "3c78328fd0a8aa1b"
  ],
  "tool_mark_markWorkflowCall_@+0x211": [
   "e4a6a0577479b2b4",
   "b4671531d3785dc7",
-  "0dcc4d1915dc9168"
+  "0dcc4d1915dc9168",
+  "73aef756a4bacfa5"
  ],
  "tool_mark_markWorkflowCall_@+0x67": [
   "57004f8697acbc4f",
   "ce79a6d2a3716ac1",
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "bd55f71d9c0110a2"
  ],
  "tool_mark_markWorkflowCall_@+0xf2": [
   "e4a6a0577479b2b4",
-  "762da910cc0d0cca"
+  "762da910cc0d0cca",
+  "d879da2c8ca225a6"
  ],
  "tool_mark_markWorkflow_@+0x146": [
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "7408d660889ce6c0"
  ],
  "tool_mark_markWorkflow_@+0x1c3": [
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "3286e2f04ff056c4",
+  "22042b321bb1777c"
  ],
  "tool_mark_markWorkflow_@+0x5e": [
   "668ceb43687e363e",
   "e639e6c8d90494ef",
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "22e009b6e4e39b43",
+  "eabb3f54829a6a03"
  ],
  "tool_marks_cave": [
   "486b28a912399665"

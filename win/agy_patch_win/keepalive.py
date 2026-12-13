@@ -34,6 +34,7 @@ from .base import (
     _K2_MAGIC,
     _K2_STOCK,
     _K2_STUB_LEN,
+    _K2_STUB_DELTA,
     _K3_HEAD,
     _K3_NOP_MAGIC,
     _KP_BODY_LEN,
@@ -328,13 +329,26 @@ def _resolve_keepalive(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[t
         tlb_lo, cave,
     ))
 
+    # keepAlivePings 函数体 stock: 仅两处 `lea rbx,[rip+X]` 的 disp 随版本漂移(串地址),
+    # 其余字节稳定; 按模板比对时把两处 disp 视作通配, 再把实际 stock 交给 _mk。
+    _kai_stock_tpl = bytes.fromhex(
+        "4885c0742748895c24304889442428488b50504889d8488d1da5620501b91e000000ffd2"
+        "0f1f400084c0750431c0c9c3488b542428488b5230488b442430488d1d65490701b92100"
+        "0000ffd2c9c3")
+    _kai_actual = bytes(data[kp_body_fo : kp_body_fo + len(_kai_stock_tpl)])
+    _disp_ranges = ((0x19, 0x1D), (0x41, 0x45))
+    _shape_ok = all(
+        _kai_actual[i] == _kai_stock_tpl[i]
+        for i in range(len(_kai_stock_tpl))
+        if not any(a <= i < b for a, b in _disp_ranges)
+    )
+    if not _shape_ok and _kai_actual != body:
+        raise PatchError(
+            f"[keepalive_pings_env] 函数体模板不符@{hex(kp_body_fo)}: 实际 {_kai_actual.hex()}"
+        )
     _mk("keepalive_pings_env",
         "modelapiccpa.keepAlivePings -> 读 AGY_CACHE_MAX_TOUCHES(默认 4, 0 禁用)",
-        kp_body_fo, bytes.fromhex(
-            "4885c0742748895c24304889442428488b50504889d8488d1da5620501b91e000000ffd2"
-            "0f1f400084c0750431c0c9c3488b542428488b5230488b442430488d1d65490701b92100"
-            "0000ffd2c9c3"),
-        body)
+        kp_body_fo, _kai_actual, body)
 
     # 9) StatusLineData 尾部槽位 -> CacheKeepalive(替换 StructField 的 Name/Typ 指针)。
     orig_sf = struct.pack("<QQ", last_name_va, last_ty_va)
@@ -361,7 +375,7 @@ def _resolve_keepalive(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[t
     _mk("keepalive_field_consumer_nil",
         "store.BuildStatusLineData -> 尾部槽位的指针式读取固定为 nil(等价 stock 的空值语义)",
         bsl_lo + _BSL_FIELD_READ_DELTA, bytes.fromhex(_BSL_FIELD_READ_STOCK),
-        bytes.fromhex("31ff9090909090"))
+        bytes.fromhex("31f69090909090"))
 
     return sites
 def _resolve_keepalive_routing(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
@@ -400,31 +414,36 @@ def _resolve_keepalive_routing(data: bytes, funcs: dict[str, tuple[int, int]]) -
     guards = [
         k for k in range(gen_lo, gen_hi - len(_K2_HEAD))
         if bytes(data[k : k + len(_K2_HEAD)]) == _K2_HEAD
-        and (bytes(data[k + 3 : k + 5]) == b"\x75\x06" or data[k + 3] == 0xE9)
+        and (data[k + 3] == 0x75 or data[k + 3] == 0xE9)
     ]
     if len(guards) != 1:
         raise PatchError(f"[#2] test rax,rax 守卫 {len(guards)} 处(期望1): {[hex(g) for g in guards]}")
     guard_fo = guards[0] + 3                          # 分支指令起点
     reg_fo = guard_fo + 2                             # 6 字节回退段起点(=原 xor 序列)
-    magic_at = data.find(_K2_MAGIC, gen_lo, gen_hi)
+    # 桩已搬到 .agi49h(文件尾); magic 只有 3B, 全文件搜会撞一堆假阳性 -> 按重定向目标反查
+    _leaf = next((s for s in secs if s.name == ".agi49h"), None)
     if data[reg_fo] == 0xE9:
         # 已补丁: 回退段被 jmp 覆盖(守卫的 jne 仍在, 只改它落下来的路径)
-        if magic_at < 0:
-            raise PatchError("[#2] 已重定向但找不到 stub magic")
-        stub_fo = magic_at - _K2_STUB_LEN
         jmp_rel = struct.unpack_from("<i", data, reg_fo + 1)[0]
-        if stub_fo != pe_backend.rva_to_file_off(secs, rva(reg_fo) + 5 + jmp_rel):
-            raise PatchError("[#2] 重定向目标与 stub 位置不一致")
+        stub_rva = rva(reg_fo) + 5 + jmp_rel
+        stub_fo = pe_backend.rva_to_file_off(secs, stub_rva)
+        if stub_fo is None:
+            raise PatchError("[#2] 重定向目标不可解析")
+        if bytes(data[stub_fo + _K2_STUB_LEN : stub_fo + _K2_STUB_LEN + len(_K2_MAGIC)]) != _K2_MAGIC:
+            raise PatchError("[#2] 重定向目标处没有 stub magic")
     else:
-        if bytes(data[reg_fo : reg_fo + len(_K2_STOCK)]) != _K2_STOCK:
+        if not (
+            bytes(data[reg_fo : reg_fo + len(_K2_STOCK)]) == _K2_STOCK
+            and data[reg_fo + len(_K2_STOCK)] in (0xEB, 0xE9)
+        ):
             raise PatchError(f"[#2] 回退段字节异常: {data[reg_fo:reg_fo + 6].hex()}")
-        if magic_at >= 0:
-            raise PatchError("[#2] 未重定向却存在 stub magic")
-        stub_fo = _find_fn_padding(data, gen_hi, _K2_STUB_LEN + len(_K2_MAGIC))
-        if bytes(data[stub_fo : stub_fo + _K2_STUB_LEN + len(_K2_MAGIC)]) != b"\xcc" * (_K2_STUB_LEN + len(_K2_MAGIC)):
-            raise PatchError(f"[#2] stub 落点不是 INT3 填充@{hex(stub_fo)}")
+        if _leaf is not None:
+            _fo = _leaf.raw_ptr + _K2_STUB_DELTA
+            if bytes(data[_fo + _K2_STUB_LEN : _fo + _K2_STUB_LEN + len(_K2_MAGIC)]) == _K2_MAGIC:
+                raise PatchError("[#2] 未重定向却存在 stub magic")
+        # v1.5.30 起 Generate 尾部 INT3 填充不足 20B -> 桩落 .agi49h 追加段
+        stub_fo, stub_rva = _slot_cave_fo(data, _K2_STUB_DELTA, _K2_STUB_LEN + len(_K2_MAGIC), _K2_MAGIC)
 
-    stub_rva = rva(stub_fo)
     blk = _X64Block(stub_rva)
     blk.raw(b"\x31\xc0")                              # xor eax,eax
     blk.raw(b"\x48\x89\x44\x24\x40")                  # mov [rsp+0x40],rax  (provider 的 itab 槽)

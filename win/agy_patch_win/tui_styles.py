@@ -321,14 +321,15 @@ def _resolve_site58(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
         raise PatchError(f"[site58] newMarkdownInputs 期望 1 个 themeGen 载入, 实得 {len(mk_hits)}")
     mk_fo = mk_hits[0]
 
-    mc_pat = bytes.fromhex("488bb424c8000000483932")  # mov rsi,[rsp+0xc8]; cmp [rdx],rsi
+    mc_pat = bytes.fromhex("488bb424b8000000483932")  # mov rsi,[rsp+0xb8]; cmp [rdx],rsi
     mc_hits = []
     pos = mc_lo
     while True:
         k = data.find(mc_pat, pos, mc_hi)
         if k < 0:
             break
-        if data[k + len(mc_pat)] == 0x75:  # jne rel8
+        tail = data[k + len(mc_pat):k + len(mc_pat) + 2]
+        if tail[:1] == b"\x75" or tail == b"\x0f\x85":  # jne rel8 / jne rel32
             mc_hits.append(k)
         pos = k + 1
     if not mc_hits:
@@ -343,13 +344,32 @@ def _resolve_site58(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     if len(mc_hits) != 1:
         raise PatchError(f"[site58] markdownCache.render 期望 1 个 themeGen 比较, 实得 {len(mc_hits)}")
     mc_fo = mc_hits[0]
-    mc_cont_va = va(mc_fo + 13)
-    # bail = 渲染后 gen 校验失败的分支目标; 以函数内固定偏移表达(本版本 0x19c), stock 时校验一致。
-    mc_bail_va = va(mc_lo + 0x19C)
-    if bytes(data[mc_fo:mc_fo + 11]) == mc_pat:
-        stock_bail = va(mc_fo + 13) + struct.unpack_from("<b", data, mc_fo + 12)[0]
-        if stock_bail != mc_bail_va:
-            raise PatchError(f"[site58] markdownCache.render bail 目标漂移: {hex(stock_bail)} != {hex(mc_bail_va)}")
+    _mc_stock = bytes(data[mc_fo:mc_fo + len(mc_pat)]) == mc_pat
+    if _mc_stock:
+        # jne 可能是 rel8(2B) 或 rel32(6B): 块长 / 续跑点 / 失败出口都按实际编码推导
+        _jt = mc_fo + len(mc_pat)
+        if data[_jt] == 0x75:
+            mc_jlen = 2
+            mc_bail_va = va(_jt + 2) + struct.unpack_from("<b", data, _jt + 1)[0]
+        else:
+            mc_jlen = 6
+            mc_bail_va = va(_jt + 6) + struct.unpack_from("<i", data, _jt + 2)[0]
+        mc_block_len = len(mc_pat) + mc_jlen
+        mc_stock = bytes(data[mc_fo:mc_fo + mc_block_len])
+        _bf = pe_backend.rva_to_file_off(secs, mc_bail_va - IB)
+        if _bf is None or bytes(data[_bf:_bf + 2]) != b"\xc9\xc3":
+            raise PatchError(f"[site58] markdownCache.render bail 目标异常: {hex(mc_bail_va)}")
+    else:
+        # 已补丁: 块长 = jmp(5) + 尾部 NOP; leaf 直接回放现有字节(见下面 cave 组装)
+        _n = 0
+        while data[mc_fo + 5 + _n] == 0x90:
+            _n += 1
+        mc_block_len = 5 + _n
+        mc_stock = b""
+        mc_bail_va = 0
+    mc_cont_va = va(mc_fo + mc_block_len)
+    if not _mc_stock:
+        mc_bail_va = mc_cont_va   # 占位(同地址, 保证 jmp32 可编码); 实际 leaf 走回放
 
     # cave: 固定在 malloc_h, 用 leaf 前缀做幂等标记
     marker = bytes.fromhex("48837c241006")
@@ -449,7 +469,7 @@ def _resolve_site58(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     # Leaf #58f: 渲染后 themeGen 比较前混入极性
     off += len(leaf_mk)
     cur = bytearray()
-    cur += bytes.fromhex("488bb424c8000000")    # mov rsi,[rsp+0xc8]
+    cur += mc_stock[:8]                         # mov rsi,[rsp+0xb8] (沿用本版本栈槽)
     cur += bytes.fromhex("4c8b1a")              # mov r11,[rdx]
     cur += lea(bytes.fromhex("4c8d15"), off)    # lea r10,[rip+bar]
     cur += bytes.fromhex("41803afe")            # cmp byte [r10], 254
@@ -470,6 +490,9 @@ def _resolve_site58(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     leaf_mc_va = cave_va + off
 
     cave = leaf_cb + leaf_hc + leaf_mk + leaf_mc
+    if not _mc_stock:
+        # 已补丁: leaf 长度不变, 直接回放现有字节(其中 bail 常量是对的)
+        cave = bytes(data[cave_fo:cave_fo + len(cave)])
     if len(cave) > 316:
         raise PatchError(f"[site58] cave {len(cave)}B 超出 malloc_h 空洞")
 
@@ -501,7 +524,7 @@ def _resolve_site58(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
          mk_fo, jmp_patch(mk_fo, 8, leaf_mk_va, bytes.fromhex("488b124889542420"))),
         ({"id": "site58f_md_check", "domain": "code-theme",
           "note": "#58f markdownCache.render 渲染后 gen 校验前混入极性"},
-         mc_fo, jmp_patch(mc_fo, 13, leaf_mc_va, mc_pat + bytes([0x75, data[mc_fo + 12]]))),
+         mc_fo, jmp_patch(mc_fo, mc_block_len, leaf_mc_va, mc_stock)),
     ]
 def _resolve_site_palette(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
     """Sites #12/#13/#19/#20: `"terminal"` 调色板与 `● Tool(xxx)` 排版。
@@ -840,16 +863,16 @@ def _resolve_site16(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     if stub_rva is None:
         raise PatchError("#16 stub 位置不在任何段内")
 
-    # 三个分支各一条 lea(8B); 已补丁形态是 call(5B)+3×90, 目标固定为 stub。
-    # 两种形态都要能定位(幂等): lea 直接 find; call 扫 e8 rel32 且目标是 stub_rva。
+    # 三个分支各一条 `lea rax,[rsp+disp32]`(8B); 栈偏移随版本变, 按指令形态扫而不是写死字节。
+    # 已补丁形态是 call(5B)+3×90, 目标固定为 stub。
     call_sites: list[int] = []
-    pos = f0
-    while pos < f1:
-        k = data.find(_S16_LEA, pos, f1)
-        if k < 0:
-            break
-        call_sites.append(k)
-        pos = k + 1
+    k = f0
+    while k < f1 - 8:
+        if data[k : k + 4] == b"\x48\x8d\x84\x24":
+            call_sites.append(k)
+            k += 8
+        else:
+            k += 1
     pos = f0
     while pos < f1 - 5:
         k = data.find(b"\xe8", pos, f1)
@@ -912,20 +935,38 @@ def _resolve_site14(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     stub_rva = pe_backend.file_off_to_rva(secs, stub_fo)
     if stub_rva is None:
         raise PatchError("#14 stub rva 不可解析")
-    cur_stub = bytes(data[stub_fo : stub_fo + len(_S14_STUB)])
-    if cur_stub not in (_S14_STUB, b"\xcc" * len(_S14_STUB)):
-        raise PatchError(f"#14 stub 位置被占用@{hex(stub_fo)}: {cur_stub.hex()}")
 
     red_fo = f0 + 0x1D
     cur = bytes(data[red_fo : red_fo + 8])
     site_rva = pe_backend.file_off_to_rva(secs, red_fo)
     patched = b"\xe8" + struct.pack("<i", stub_rva - (site_rva + 5)) + b"\x90" * 3
-    if cur != _S14_STORE and cur != patched:
-        raise PatchError(f"#14 redirect 字节不符@{hex(red_fo)}: {cur.hex()}")
+    if cur != patched:
+        if cur[:4] != b"\x48\x89\x9c\x24":
+            raise PatchError(f"#14 redirect 字节不符@{hex(red_fo)}: {cur.hex()}")
+        spill = struct.unpack_from("<i", cur, 4)[0]
+    else:
+        # 已补丁: 桩头 4 字节就是 spill 的重放(disp 已 +8), 反推 stock disp
+        spill = struct.unpack_from("<i", data, stub_fo + 4)[0] - 8
+
+    # 桩内 rsp 比调用者低 8(返回地址), 所有栈槽 +8。
+    # props/attrs 相对 spill 槽的位移由参数区布局决定(版本无关): props=spill-0x290, attrs=spill-0x258。
+    _props = spill - 0x290 + 8
+    _attrs = spill - 0x258 + 8
+    stub = (
+        b"\x48\x89\x9c\x24" + struct.pack("<i", spill + 8)          # mov [rsp+s],rbx (重放)
+        + b"\x48\x81\xa4\x24" + struct.pack("<i", _props) + bytes.fromhex("fff3ffff")   # props &= ~0xC00
+        + b"\x48\x83\x8c\x24" + struct.pack("<i", _props) + b"\x08"                      # props |= 0x08
+        + b"\x48\x81\xa4\x24" + struct.pack("<i", _attrs) + bytes.fromhex("fff3ffff")   # attrs &= ~0xC00
+        + b"\x48\x83\x8c\x24" + struct.pack("<i", _attrs) + b"\x08"                      # attrs |= 0x08
+        + b"\xc3"
+    )
+    cur_stub = bytes(data[stub_fo : stub_fo + len(stub)])
+    if cur_stub not in (stub, b"\xcc" * len(stub)):
+        raise PatchError(f"#14 stub 位置被占用@{hex(stub_fo)}: {cur_stub.hex()}")
     return [
         ({"id": "selection_reverse_stub_14", "domain": "tui-styles",
-          "note": "#14 选中行 Reverse 桩: 重放 rbx spill + 参数 Style props/attrs 清 fg|bg 置 reverse (51B, .text 尾洞)"},
-         stub_fo, _S14_STUB),
+          "note": "#14 选中行 Reverse 桩: 重放 rbx spill + 参数 Style props/attrs 清 fg|bg 置 reverse (51B, google_i 洞)"},
+         stub_fo, stub),
         ({"id": "selection_reverse_redirect_14", "domain": "tui-styles",
           "note": "#14 highlight 入口 spill 指令 -> call stub(参数 Style 在两路拷贝前被改)"},
          red_fo, patched),
@@ -1103,3 +1144,66 @@ def _resolve_site24(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
           "note": "#24 render.renderUserPrompt -> 用户提示整行背景条(上游 mov x5,#0x2800; str x5,[x4]; str x2,[x4,#0x78] 的 x64 等价)"},
          site_fo, redirect),
     ]
+
+
+def _resolve_command_elbow_reply(data: bytes, funcs: dict, cfg: dict) -> list:
+    """#48a: 命令输出下的肘部 `⎿` 改用「回复样式」而不是 Styles[0](用户条)。
+
+    input=PE 字节 + 符号表 + cfg(symbol=renderCommandOutput); output=[(站点, lea 的 disp32 偏移, 新 disp)];
+    预期=以 `lea rcx,[rip+"  ⎿  "]` 为锚;
+         - 肘部样式拷贝 = 锚后第一条 `lea rdx,[rsp+disp32]`;
+         - 回复样式偏移 = 锚前最近一条 `lea rdx,[rsp+disp32]`(回复正文刚用它渲染);
+         把肘部 disp 改成回复样式偏移(与上游 _reply_style_before 同语义)。
+         幂等: 已补丁时两者相等, 再写一次仍是同字节。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    IB = _IMAGE_BASE
+    va = lambda fo: IB + pe_backend.file_off_to_rva(secs, fo)
+    sym = cfg.get("symbol", "renderCommandOutput")
+    if sym not in funcs:
+        raise PatchError(f"[{cfg['id']}] 缺少符号 {sym}")
+    lo, hi = funcs[sym]
+
+    # 肘部串 `  ⎿  ` 的 lea rcx,[rip+disp](48 8d 0d)
+    elbow_lea = None
+    k = lo
+    while k < hi - 7:
+        if data[k : k + 3] == b"\x48\x8d\x0d":
+            disp = struct.unpack_from("<i", data, k + 3)[0]
+            tgt = pe_backend.rva_to_file_off(secs, (va(k) + 7 + disp) - IB)
+            if tgt is not None and data[tgt : tgt + 7] == "  \u23bf  ".encode("utf-8"):
+                elbow_lea = k
+                break
+        k += 1
+    if elbow_lea is None:
+        raise PatchError(f"[{cfg['id']}] 未找到 `⎿` 肘部串的 lea")
+
+    def _is_lea_rdx_rsp(o: int) -> bool:
+        return data[o : o + 4] == b"\x48\x8d\x94\x24"
+
+    # 肘部样式拷贝: 锚后第一条 lea rdx,[rsp+disp]
+    elbow_style = None
+    k = elbow_lea + 3
+    while k < hi - 8:
+        if _is_lea_rdx_rsp(k):
+            elbow_style = k
+            break
+        k += 1
+    if elbow_style is None:
+        raise PatchError(f"[{cfg['id']}] 肘部串后未找到样式拷贝 lea rdx,[rsp+]")
+
+    # 回复样式: 锚前最近一条 lea rdx,[rsp+disp]
+    reply_style = None
+    k = elbow_lea - 8
+    while k >= lo:
+        if _is_lea_rdx_rsp(k):
+            reply_style = k
+            break
+        k -= 1
+    if reply_style is None:
+        raise PatchError(f"[{cfg['id']}] 肘部串前未找到回复样式 lea rdx,[rsp+]")
+
+    reply_disp = struct.unpack_from("<i", data, reply_style + 4)[0]
+    new_disp = struct.pack("<i", reply_disp)
+    return [({"id": cfg["id"], "domain": cfg.get("domain", ""), "note": cfg.get("note", "")},
+             elbow_style + 4, new_disp)]

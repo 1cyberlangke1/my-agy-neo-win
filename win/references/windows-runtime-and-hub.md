@@ -30,7 +30,7 @@ cmd /c on Windows`），所以 `settings.json` 里必须显式调 zsh：
 | 脚本 | Windows 落法 | 改动 |
 | :--- | :--- | :--- |
 | `title.sh` | **原版原样**（纯 jq） | 零改动，实测输出 `✦ agy-neo ⋅ Fix the bug` |
-| `statusline.sh` | 副本 `win/statusline_win.sh` | `/usr/bin/git` → PATH `git`；`/usr/bin/tail` → `tail`；macOS `defaults` → 注册表 `HKCU\...\Themes\Personalize\AppsUseLightTheme` 探明暗。macOS Keychain 分支整段删除（本机永远走不到） |
+| `statusline.sh` | 副本 `win/statusline_win.sh`（v1.5.30 上游脚本 + 4 处 Windows 适配） | `/usr/bin/git` → PATH `git`；`/usr/bin/tail` → `tail`；macOS `defaults` → 注册表 `HKCU\...\Themes\Personalize\AppsUseLightTheme` 探明暗；`transcript_path` 反斜杠归一为 `/` 再做 `<app_data_dir>` 推导。macOS Keychain 分支整段删除（本机永远走不到） |
 | `hub-wrapper.sh` | 副本 `win/hub-wrapper_win.sh` | 二进制 fallback 加 `%LOCALAPPDATA%\agy\bin\agy.exe` 两行；macOS Keychain/SSH 块删除（留 1 行注释） |
 
 验证：`zsh -n` 全过；喂 StatusLineData JSON 实测 statusline 输出完整 truecolor
@@ -82,3 +82,9 @@ masks the bug by expanding `~` itself before agy ever sees it.
 
 - v1.5.18：三脚本跑通（title 原版 / statusline+hub-wrapper 副本适配）；MCP 全组件
   适配完成，`test_mcp_win.py` 全绿。
+- v1.5.30：上游 statusline.sh 大改，win 侧改为「原版 + 4 处适配」整份同步，不再逐段追 diff。
+  新增能力：`NATIVE_WIN`（v1.5.30 的 `used_percentage` 是相对压缩阈值的百分比，
+  用 `total_input_tokens*100/used_pct` 反推真实窗口，再以 `EFF_WIN` 取代 `parse_window_tokens`）、
+  Orchestrator 角色跟踪（从 transcript 的 `MODEL` 事件 + `settings.json` 的
+  `orchestrator.planner/executor` 推当前 worker，前缀 `✦`）、`6.3-astra` 缩写、
+  CPA effort 后缀优先于通用网关档位。

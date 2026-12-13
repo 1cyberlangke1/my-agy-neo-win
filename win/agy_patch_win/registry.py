@@ -23,11 +23,16 @@ from .base import (
     unreviewed_shapes,
     verify_anchor,
 )
-from .cortex import _resolve_site7b, _resolve_auto_compact_default, _resolve_auto_update_disable
+from .cortex import (
+    _resolve_site7b,
+    _resolve_auto_compact_default,
+    _resolve_auto_resume,
+    _resolve_auto_update_disable,
+)
 from .palette import _resolve_site34
-from .tui_styles import _resolve_mark_redirect, _resolve_site21, _resolve_site58, _resolve_site_palette, _resolve_site26, _resolve_site22, _resolve_site16, _resolve_site14, _resolve_site17, _resolve_site24
-from .thoughts import _resolve_site53, _resolve_site54
-from .pending import _resolve_site49k, _resolve_site49, _resolve_site49h, _resolve_site56, _resolve_site50, _resolve_site51
+from .tui_styles import _resolve_mark_redirect, _resolve_site21, _resolve_site58, _resolve_site_palette, _resolve_site26, _resolve_site22, _resolve_site16, _resolve_site14, _resolve_site17, _resolve_site24, _resolve_command_elbow_reply
+from .thoughts import _resolve_site53, _resolve_site54, _resolve_site54_snippet_len
+from .pending import _resolve_site49k, _resolve_site49, _resolve_site49h, _resolve_site56, _resolve_site50, _resolve_site51, _resolve_pending_ellipsis
 from .keepalive import _resolve_keepalive, _resolve_keepalive_routing, _resolve_keepalive_gateway_models
 from .color_scheme import resolve_color_scheme
 def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, int, bytes]]:
@@ -78,18 +83,46 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             symbol = cfg["symbol"]
             if symbol not in funcs:
                 raise PatchError(f"[{sid}] 符号 {symbol} 未在 Windows 版定位到")
-            func_off = cfg["func_off"]
-            func_off = int(func_off, 0) if isinstance(func_off, str) else int(func_off)
-            off = funcs[symbol][0] + func_off
+            raw_off = cfg["func_off"]
+            # func_off 允许是列表(跨版本布局差异): 选 current ∈ (original, patched) 的那个候选
+            cands = raw_off if isinstance(raw_off, list) else [raw_off]
+            cands = [int(c, 0) if isinstance(c, str) else int(c) for c in cands]
             patch = bytes.fromhex(cfg["patched"])
             orig_hex = cfg.get("original")
-            if orig_hex:
-                cur = bytes(data[off : off + len(patch)])
-                orig = bytes.fromhex(orig_hex)
-                if cur != orig and cur != patch:
-                    raise PatchError(
-                        f"[{sid}] 原始字节漂移@{hex(off)}: 期望 {orig.hex()} 或 {patch.hex()}, 实际 {cur.hex()}"
-                    )
+            if isinstance(orig_hex, list):
+                orig_set = {bytes.fromhex(h) for h in orig_hex if h}
+            elif orig_hex:
+                orig_set = {bytes.fromhex(orig_hex)}
+            else:
+                orig_set = set()
+            off = None
+            for c in cands:
+                o = funcs[symbol][0] + c
+                cur = bytes(data[o : o + len(patch)])
+                if not orig_set or cur in orig_set or cur == patch:
+                    off = o
+                    break
+            if off is None and orig_set:
+                # 自动重定位: 字节没变、只是函数内位置挪了 -> 函数内搜原始字节, 唯一命中才用
+                fs, fe = funcs[symbol]
+                pats = list(orig_set) + ([patch] if patch else [])
+                hits = []
+                for p in pats:
+                    pos = fs
+                    while True:
+                        i = data.find(p, pos, fe)
+                        if i < 0:
+                            break
+                        hits.append(i)
+                        pos = i + 1
+                hits = sorted(set(hits))
+                if len(hits) == 1:
+                    off = hits[0]
+            if off is None:
+                cur = bytes(data[funcs[symbol][0] + cands[0] : funcs[symbol][0] + cands[0] + len(patch)])
+                raise PatchError(
+                    f"[{sid}] 原始字节漂移: 候选 {[hex(c) for c in cands]} 都不匹配, 首个候选实际 {cur.hex()}"
+                )
             skip = int(cfg.get("verify_after_off", len(patch)))
             verify_anchor(data, off, cfg.get("verify_after", ""), sid, skip=skip)
             resolved.append((cfg, off, patch))
@@ -137,6 +170,10 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_site54(data, funcs))
         elif strategy == "site53_cot_block":
             resolved.extend(_resolve_site53(data, funcs))
+        elif strategy == "site54_snippet_len":
+            resolved.extend(_resolve_site54_snippet_len(data, funcs, cfg))
+        elif strategy == "command_elbow_reply":
+            resolved.extend(_resolve_command_elbow_reply(data, funcs, cfg))
         elif strategy == "site_palette":
             resolved.extend(_resolve_site_palette(data, funcs))
         elif strategy == "keepalive_telemetry":
@@ -151,6 +188,8 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_auto_compact_default(data, funcs))
         elif strategy == "auto_update_disable":
             resolved.extend(_resolve_auto_update_disable(data, funcs))
+        elif strategy == "auto_resume_disable":
+            resolved.extend(_resolve_auto_resume(data, funcs))
         elif strategy == "site22_chevron":
             resolved.extend(_resolve_site22(data, funcs))
         elif strategy == "site16_chevron_faint":
@@ -161,6 +200,8 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
             resolved.extend(_resolve_site14(data, funcs))
         elif strategy == "site24_fullwidth":
             resolved.extend(_resolve_site24(data, funcs))
+        elif strategy == "pending_ellipsis":
+            resolved.extend(_resolve_pending_ellipsis(data, funcs, cfg))
         elif strategy == "site49k_blank_row":
             resolved.extend(_resolve_site49k(data, funcs, cfg))
         elif strategy == "site49_breathe":
@@ -202,3 +243,4 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
                 f"看过字节后跑 --accept-shapes 记录"
             )
     return resolved
+

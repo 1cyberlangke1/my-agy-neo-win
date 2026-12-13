@@ -26,7 +26,9 @@ $env:AGY_PROBE_DUMP=<dir>; python -u -X utf8 win\probe_agy_win.py live [--ka-wai
 | v1.5.20 | 已适配 | 全量重定位: 符号改名 + 段位移 + 动态落点, 170→174 |
 | v1.5.20 + 上游 `0f78ecf` | 已适配 | 自定义网关占位模型跳过保活 + stopLocked 未命中清遥测, 174→177 中的 2 个 |
 | v1.5.20 + 上游 `999468f` | 已适配 | #7e 默认 512K 自动压缩 + 关后台静默更新, →177 站点 |
-| v1.5.21 | 待适配 | 上游只改定位器(没新增语义), Windows 需按新二进制重新定位 |
+| v1.5.21 | 已适配 | 上游只改定位器(没新增语义), Windows 需按新二进制重新定位 → 177 站点; `.text` 尾洞缩到 58B, cave 类全迁 `.agi49h` |
+| v1.5.27 | 已适配 | 上游新增 `auto_resume_disable`(关跨进程自动恢复) → 178 站点; pending/site53/site54 定位全部动态化; 折叠块 header 修复 |
+| v1.5.30 (含上游 v1.5.28) | 已适配 | 178 站点; 符号搬迁 + switch/anchor 漂移; statusline 脚本整份同步 v1.5.30 字段; 模板 v1.5.30 5/5 |
 
 ## v1.5.19 的 3 个新语义域(仍在生效)
 
@@ -85,3 +87,50 @@ $env:AGY_PROBE_DUMP=<dir>; python -u -X utf8 win\probe_agy_win.py live [--ka-wai
 验证: `--apply` -> 再 `--apply`(全部「跳过(已补丁)」, 字节不变) -> `--probe` **177/177** ->
 `--version` 1.5.21 -> `probe_agy_win.py live` 全绿
 (SessionId / keepalive(state=1,left=12) / 512K / DEC2031 237->254+light / thinking 正交)。
+
+## v1.5.27 重适配(2026-12)
+
+上游新增 `54aa7c9` 关跨进程自动恢复 -> 新站点 `auto_resume_disable`, **178 站点**。
+这一版的主要工作量在"把靠序号猜的定位全部改成动态":
+
+- **`pending_ellipsis`**: 1.5.27 的 `fitPendingLabel` 里有 3 处 `lea rdi, "..."` 且不连续,
+  中间夹着 `concatstring4`。改成扫 `48 8d 3d` + 只在 `.rdata` 里找 `...` +
+  排除 `4c 8d 05`(那是 site50 的分隔串), nth 取 pv=1 / fit1=0 / fit2=2。
+- **`site53`**: 全动态——`je` 目标推出空标题分支(目标 `+0xd`), A/B 两块按
+  `"▾ Thinking"` 的 `lea` 反查两个 36B 块; 幂等靠 `_mk_patched` 的真实布局反推。
+- **`site54_snippet_len` / `command_elbow_reply`** 两个新策略: 前者锚
+  `call collapsedThinkingSnippet` 再扫 `b9 02`/`be 01` 判 kind=e/f;
+  后者按 `"⎿"` 串的 `lea` 锚, 把肘部样式的 `lea` 改指回复正文样式。
+- **折叠块 `%s %s`**: 两参数(arg1 箭头 `▸`, arg2 header)。只取 arg1 会渲染成
+  `∴ ▸`, 标题丢失 -> 在 `b_arg_lea` 基础上 `+0x10` 取 arg2(已补丁形态 nargs=1, 不平移)。
+- **keepalive**: `_BSL_HOOK_DELTA` 0xFDF→0xFE6; `_BSL_FIELD_READ_DELTA` 0x8AA→0x8A7
+  (字段读取基址寄存器从 rdi 变 rsi)。
+
+## v1.5.30 重适配(含上游 v1.5.28, 2026-12)
+
+上游 `ac23edb..85419d0` 五个提交(v1.5.28 / gateway 6.3-astra / v1.5.30 / doctor / README)
+合并零冲突(46 文件)。语义层没变, 换版集中在"符号搬迁 + 锚点漂移":
+
+- **符号**: `isMonitorEnabled`→`isMonitorEnabledCore`;
+  `pendingLineView`→`pendingLineLayout`; `subagentModelsFromAvailable`→
+  `modelutils.subagentModelsFromAvailableModels`;
+  checkpoint override 同时认 `applyCheckpointExperimentOverride` 与旧的
+  `applyFeatureProviderCheckpointOverrideConfig`。
+- **站点**: `canMerge` 754e→eb4e(`jmp false` 无条件化); `sticky_header` 的
+  `lea rdx,[rsi+rdx-2]`→`[-1]`; `step_to_message` 改 `31ff`+8B NOP;
+  `subagentModelsGate` 7464→eb6a(`je`→`jmp` 到 `mov rax,[rsp+0x40]`);
+  `thought_52b` 锚 `0f85990000004983fa04`(+0xa 处 7522…); `gateway_session_id`
+  栈槽 0xa8→0xa0; `site58` 的 `mc_pat/mc_block_len/mc_cont/mc_bail` 全动态;
+  `site49h` 的核心前置 `mov rcx` 被 0x400 清零循环隔开(>16B), 只能核心单独成块;
+  `site14` 的桩按 spill/props/attrs 三处实际 disp 动态生成。
+- **keepalive**: `_BSL_HOOK_DELTA` 0xFE6→0xF36; `_BSL_FIELD_READ_DELTA` 0x8A7→0x8C7
+  (基址变 rdx); K2 桩迁 `.agi49h +0x600` —— 短 magic(`K2\x01`)全局搜会大量假阳性,
+  幂等一律按 `jmp` 目标反查。
+- **新能力**: `registry.verify_anchor` 接受一组 hex 锚点(任一命中即通过), 给多形态验证用。
+- **验证**: diag 74 配置 OK=74 → `--apply` 178 站 → 二次 apply 幂等(SHA 不变/0 写入)
+  → revert 与 stock 逐字节一致 → `--version` 1.5.30 exit0 → `--probe` 178/178 →
+  live 全绿(SessionId / keepalive(state=1,left=12) / 512K / DEC2031 237→254 + 浅色代码主题 /
+  `/thinking off|on` 正交) → 模板 5/5 → `blocked_keep` 37/37。
+- **仍未移植**: `Site#15` statusline 15s 空闲刷新(上游 `7aeb42c`/`ac23edb`)。需要往
+  `.text` 之外的桩注入再回调 Go(`userInputLoop` 27KB 事件循环 + `selectgo` 9 case),
+  GC 栈映射风险高, 而功能只是"空闲时刷新状态栏", 故留待单独逆向。

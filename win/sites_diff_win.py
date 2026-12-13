@@ -48,6 +48,7 @@ def compare(old: Path, patched: Path, context: int = 0x40) -> int:
         print("只在 patched:", sorted(only_new))
 
     drift = 0
+    info = []
     for sid, (off, patch) in sorted(old_sites.items()):
         if sid not in new_sites:
             continue
@@ -55,15 +56,23 @@ def compare(old: Path, patched: Path, context: int = 0x40) -> int:
         notes = []
         if off != noff:
             notes.append(f"offset {off:#x}->{noff:#x}")
+        # 动态站点(桩字节里含按实际块长生成的 NOP/复用槽)在 stock 与 patched 状态下
+        # 推出的 "应写字节" 可以不同, 只要 patched 文件里的实际字节 == 本次推出的字节即可。
         if patch != npatch:
-            notes.append(f"patched {patch.hex()}->{npatch.hex()}")
-        # stock 周边上下文对比(排除所有站点补丁区间, 含 cave 共享区)
+            info.append(f"- {sid}: stock 推演 {len(patch)}B -> patched 推演 {len(npatch)}B(动态站点)")
+        if bytes(new_data[noff : noff + len(npatch)]) != npatch:
+            notes.append("patched 实际字节 != 推演字节(幂等失败)")
+        # stock 周边上下文对比(排除所有站点补丁区间, 含 cave 共享区)。
+        # 追加段(.agi49h)里的桩在 stock 文件中不存在, 没有可对比的 stock 代码, 跳过。
         lo, hi = off - context, off + len(patch) + context
-        if delta := _word_diff(masked(old_data, lo, hi), masked(new_data, lo, hi)):
-            notes.append(f"周边 stock 字节漂移 {len(delta)} 处: {' '.join(delta[:8])}")
+        if 0 <= lo and hi <= len(old_data):
+            if delta := _word_diff(masked(old_data, lo, hi), masked(new_data, lo, hi)):
+                notes.append(f"周边 stock 字节漂移 {len(delta)} 处: {' '.join(delta[:8])}")
         if notes:
             drift += 1
             print(f"- {sid}: " + " | ".join(notes))
+    for line in info:
+        print("INFO " + line.lstrip("- "))
     print(f"{len(old_sites)} 站点, {drift} 处漂移(应为 0: 同版本 stock/patched 只有补丁字节不同)")
     return drift
 

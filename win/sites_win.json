@@ -1,712 +1,725 @@
 {
-  "_comment": "Windows(x86-64) 补丁点数据描述。低跟随成本核心: 上游/agy 升级时优先改本文件数据, 不改 patch_agy_win.py 代码。strategy=return_const 表示在函数入口写入 return 常量(覆盖前几条指令, 此时栈未改动, 安全)。",
-  "_schema": {
-    "id": "站点唯一标识",
-    "symbol": "TARGET_SYMBOLS/OPTIONAL_SYMBOLS 中的 key(符号名由 patch_agy 复用, 升级自动同步)",
-    "strategy": "补丁策略: return_const | replace_bytes",
-    "value": "return_const 的返回值(0=false); replace_bytes 时不用",
-    "verify_after": "补丁区之后的不变字节(十六进制); 用于确认落点正确、上游字节形状未漂移; apply 前后都稳定",
-    "verify_after_off": "锚点相对函数入口的偏移(默认=补丁长度)",
-    "domain": "站点分组",
-    "note": "人类可读说明"
+ "_comment": "Windows(x86-64) 补丁点数据描述。低跟随成本核心: 上游/agy 升级时优先改本文件数据, 不改 patch_agy_win.py 代码。strategy=return_const 表示在函数入口写入 return 常量(覆盖前几条指令, 此时栈未改动, 安全)。",
+ "_schema": {
+  "id": "站点唯一标识",
+  "symbol": "TARGET_SYMBOLS/OPTIONAL_SYMBOLS 中的 key(符号名由 patch_agy 复用, 升级自动同步)",
+  "strategy": "补丁策略: return_const | replace_bytes",
+  "value": "return_const 的返回值(0=false); replace_bytes 时不用",
+  "verify_after": "补丁区之后的不变字节(十六进制); 用于确认落点正确、上游字节形状未漂移; apply 前后都稳定",
+  "verify_after_off": "锚点相对函数入口的偏移(默认=补丁长度)",
+  "domain": "站点分组",
+  "note": "人类可读说明"
+ },
+ "sites": [
+  {
+   "id": "isMonitorEnabled_false",
+   "symbol": "isMonitorEnabled",
+   "strategy": "return_const",
+   "value": 0,
+   "verify_after": "0f869f000000554889e5",
+   "verify_after_off": 4,
+   "domain": "tool-monitors",
+   "note": "return false 关闭所有 pre-tool monitor; 入口 cmp rsp,[r14+0x10] 后 jbe 栈检查; 补丁 31c090c3 覆盖整条 cmp(4B), 锚点取 jbe+序言; 此时未 push rbp, 直接 ret 安全"
   },
-  "sites": [
-    {
-      "id": "isMonitorEnabled_false",
-      "symbol": "isMonitorEnabled",
-      "strategy": "return_const",
-      "value": 0,
-      "verify_after": "0f869f000000554889e5",
-      "verify_after_off": 4,
-      "domain": "tool-monitors",
-      "note": "return false 关闭所有 pre-tool monitor; 入口 cmp rsp,[r14+0x10] 后 jbe 栈检查; 补丁 31c090c3 覆盖整条 cmp(4B), 锚点取 jbe+序言; 此时未 push rbp, 直接 ret 安全"
-    },
-    {
-      "id": "canUpgradeTrailingThought_false",
-      "symbol": "canUpgradeTrailingThought",
-      "strategy": "return_const",
-      "value": 0,
-      "verify_after": "20ffffff4d3b6610",
-      "verify_after_off": 4,
-      "domain": "thought-grouping",
-      "note": "return false: thought 永不并入其后的 tool group; 入口 lea r12,[rsp-0xe0](8B) 被补丁前4B覆盖, 末字节 ret 先于残片执行; 锚点取 lea 残片+cmp"
-    },
-    {
-      "id": "isInFlightThinkingOnly_false",
-      "symbol": "isInFlightThinkingOnly",
-      "strategy": "return_const",
-      "value": 0,
-      "verify_after": "7667554889e5",
-      "verify_after_off": 4,
-      "domain": "activity-label",
-      "note": "return false: 运行时保持 thoughts 可见; 入口 cmp rsp,[r14+0x10](4B) 被整条覆盖, 锚点取 jbe+push rbp+mov rbp,rsp"
-    },
-    {
-      "id": "tool_marks_redirect",
-      "strategy": "mark_redirect",
-      "domain": "tool-marks",
-      "note": "动态解析全部 marker 字形引用点(●->⋆ / ○->⊹ / swarm ●->✦); circle 字面量从 RunningDot 内容推断, marker 函数从符号表取, 字形写 .text 尾部 cave; 完全动态跟随升级"
-    },
-    {
-      "id": "checkpoint_no_256k_clamp",
-      "symbol": "GetCheckpointConfig",
-      "strategy": "replace_bytes",
-      "func_off": "0x128",
-      "original": "be00e803000f42f2",
-      "patched": "89d6909090909090",
-      "verify_after": "89742450",
-      "verify_after_off": 8,
-      "domain": "context-window",
-      "note": "移除 checkpoint 256K(0x3e800)上限: 原 mov esi,0x3e800;cmovb esi,edx(=min(edx,256K)) 改为 mov esi,edx+NOP, 让阈值不设上限; 锚点 mov [rsp+0x50],esi"
-    },
-    {
-      "id": "canMerge_thought_never_joins_toolgroup",
-      "symbol": "canMergeConsecutiveThoughts",
-      "strategy": "replace_bytes",
-      "func_off": "0x178",
-      "original": "7549",
-      "patched": "eb49",
-      "verify_after": "488b8c2498010000",
-      "verify_after_off": 2,
-      "domain": "thought-grouping",
-      "note": "a thought never joins the tool group before it: isThoughtOnlyGroup=false 后, verbosity 长度!=6 的 jne false 分支改为无条件 jmp false(+0x1c3 xor eax,eax;leave;ret), 跳过 medium+tool_group 检查, 强制返回 false; 目标偏移不变(+0x49)"
-    },
-    {
-      "id": "maxTokensForStep_no_64k_clamp",
-      "symbol": "getMaxTokensForStep",
-      "strategy": "replace_bytes",
-      "func_off": "0x1f",
-      "original": "8b09",
-      "patched": "31c9",
-      "verify_after": "eb0231c9",
-      "verify_after_off": 2,
-      "domain": "context-window",
-      "note": "disable 64K USER_INPUT clamp: 读 maxTokens 的 mov ecx,[rcx] 改为 xor ecx,ecx(恒返回0=不clamp), 2字节等长; 对齐上游 mov x0,xzr 语义; 另一路径(+0x23)本就是 xor ecx,ecx, 两路汇聚 movsxd rcx,ecx 均得0; 锚点 jmp+xor"
-    },
-    {
-      "id": "code_comment_gray_flicker_free",
-      "strategy": "replace_at",
-      "anchor": "3c656e74727920747970653d22436f6d6d656e7422207374796c653d226974616c696320",
-      "delta_off": "0x24",
-      "original": "23393939393939",
-      "patched": "23393739373937",
-      "domain": "code-theme",
-      "note": "flicker-free dark comments: <entry type=\"Comment\" style=\"italic #999999\"/> 上下文内 #999999 -> #979797(7B等长), 该上下文全局唯一(其余9处#999999不动); #979797离246(#949494)最近, 消除map遍历随机导致的每16ms闪烁"
-    },
-    {
-      "id": "compacting_shows_plain_label",
-      "symbol": "activityCandidate",
-      "strategy": "replace_bytes",
-      "func_off": "0xf7",
-      "original": "7409",
-      "patched": "9090",
-      "verify_after": "488b5424486690eb58",
-      "verify_after_off": 2,
-      "domain": "pending-line",
-      "note": "Compacting shows its plain label: cmp rax,7(Compacting) 后的 je 专用compactingLabel 分支改为 NOP NOP, 让 kind==7 fall-through 到普通 label 路径(0x3f6eb1a); 对齐上游把 b.eq compacting 改为 NOP"
-    },
-    {
-      "id": "pending_ellipsis_pv",
-      "symbol": "pendingLineView",
-      "strategy": "replace_bytes",
-      "func_off": "0x417",
-      "original": "0fc57500",
-      "patched": "cac47500",
-      "domain": "pending-line",
-      "note": "Site #50a: pendingLineView 的 concatstring2(text,\"...\") 的 lea rdi,[rip+disp] 改指向已有 …(file 0x46bacbc), 3字节等长; 文本后显示 … 而非 ..."
-    },
-    {
-      "id": "pending_ellipsis_fit1",
-      "symbol": "fitPendingLabel",
-      "strategy": "replace_bytes",
-      "func_off": "0x70",
-      "original": "56be7500",
-      "patched": "11be7500",
-      "domain": "pending-line",
-      "note": "Site #50a: fitPendingLabel 第一处 concatstring2 的 ... -> … lea disp 重定向"
-    },
-    {
-      "id": "pending_ellipsis_fit2",
-      "symbol": "fitPendingLabel",
-      "strategy": "replace_bytes",
-      "func_off": "0x189",
-      "original": "3dbd7500",
-      "patched": "f8bc7500",
-      "domain": "pending-line",
-      "note": "Site #50a: fitPendingLabel 第二处 concatstring2 的 ... -> … lea disp 重定向"
-    },
-    {
-      "id": "activity_stamp_every_busy_state",
-      "symbol": "refreshActivityLabel",
-      "strategy": "replace_bytes",
-      "func_off": "0x50",
-      "original": "4883fa077433",
-      "patched": "4883fa007533",
-      "verify_after": "4c8b8424b0000000",
-      "verify_after_off": 6,
-      "domain": "pending-line",
-      "note": "Site #50b: cmp rdx,7(仅Compacting);je stamp 改为 cmp rdx,0;jne stamp, 让 start 时间戳在每种 non-idle 状态都标记(turn开始), idle(kind==0)才清除; 支撑 pending line 的 elapsed 计时"
-    },
-    {
-      "id": "thinking_shows_label_not_snippet",
-      "symbol": "activityCandidate",
-      "strategy": "replace_bytes",
-      "func_off": "0x72",
-      "original": "7579",
-      "patched": "eb79",
-      "verify_after": "488b5424484c8b0a",
-      "verify_after_off": 2,
-      "domain": "pending-line",
-      "note": "Site #51f: cmp rax,3(Thinking) 后的 jne 专用LastThinkingSnippet分支改为 jmp 无条件跳过(kind==3也跳到kind==4检查), 最终落 AgentState.Label 显示 'Thinking' 而非重复 thought 段落; 对齐上游 v1.5.14+ b.ne->b; 2字节等长目标偏移不变(+0x79)"
-    },
-    {
-      "id": "cot_no_two_space_indent",
-      "symbol": "thoughtBodyRows",
-      "strategy": "replace_bytes",
-      "func_off": "0x1ae",
-      "original": "b902000000",
-      "patched": "b900000000",
-      "verify_after": "e8889929fc",
-      "verify_after_off": 5,
-      "domain": "cot-rendering",
-      "note": "Site #10: 唯一 concatstring2 前的 mov ecx,2 是 2空格段落前缀长度, 改为 mov ecx,0(等长5B), CoT 正文段落去掉 2 空格缩进; 对齐上游 orr x2,xzr,#2 -> mov x2,xzr"
-    },
-    {
-      "id": "light_band_step_medium_49g",
-      "symbol": "renderPendingLight",
-      "strategy": "replace_bytes",
-      "func_off": "0xc2",
-      "original": "be50000000",
-      "patched": "be64000000",
-      "verify_after": "eb0aba280000",
-      "verify_after_off": 5,
-      "domain": "tui-styles",
-      "note": "Site #49g: medium速度 mov eax,0x28;mov esi,0x50(80ms步长) 改 esi=0x64(100ms), 让 running light band 每100ms走一列而非80ms; 对齐上游 mov x4,#80->#100"
-    },
-    {
-      "id": "light_band_step_default_49g",
-      "symbol": "renderPendingLight",
-      "strategy": "replace_bytes",
-      "func_off": "0xce",
-      "original": "be50000000",
-      "patched": "be64000000",
-      "verify_after": "4c8b403090",
-      "verify_after_off": 5,
-      "domain": "tui-styles",
-      "note": "Site #49g: 默认速度第二处 mov esi,0x50->0x64(100ms步长), 与medium配对; 对齐上游第二处 mov x4,#80->#100"
-    },
-    {
-      "id": "halloween_no_theme_register_49d",
-      "symbol": "halloweenInit0",
-      "strategy": "replace_bytes",
-      "func_off": "0x20",
-      "original": "e8bb27b5ff",
-      "patched": "9090909090",
-      "verify_after": "c9c3",
-      "verify_after_off": 5,
-      "domain": "tui-styles",
-      "note": "Site #49d: halloween.init.0 唯一的 call theme.Register 改为 5*NOP, 停掉万圣节 logo 注册; 这样 theme.Resolve 返回 none, 让 Site #49f 走 Halloween 值作为 Gemini band; 对齐上游 bl theme.Register -> nop"
-    },
-    {
-      "id": "cot_header_arrow_to_star_9",
-      "strategy": "replace_at",
-      "anchor": "2054686f756768742050726f63657373",
-      "delta_off": "-0x3",
-      "original": "e296be",
-      "patched": "e288b4",
-      "domain": "cot-rendering",
-      "note": "Site #9: 唯一 ' Thought Process' 后缀字面量, 用负偏移-3回到首字节把 ▾(e296be) 改成 ∴(e288b4), 都是3字节UTF-8等长; 锚点用不含被改字节的后缀保证 apply 前后稳定(幂等); 上游 CoT 头 ▾ Thought... -> ∴ Thought..."
-    },
-    {
-      "id": "render_user_prompt_no_rule_25",
-      "symbol": "renderUserPrompt",
-      "strategy": "replace_bytes",
-      "func_off": "0x713",
-      "original": "488b8c24b8020000",
-      "patched": "e924000000909090",
-      "verify_after": "488d3d1ee06401",
-      "verify_after_off": 8,
-      "domain": "tui-styles",
-      "note": "Site #25: renderUserPrompt 去掉 ─── 规则前缀. strings.Join(lines,\"\\n\") 返回 (rax=ptr,rbx=len) 后, 原代码 concatstring3(rule,\"\\n\",joined) 拼接规则前缀; 改 8B 为 jmp +0x24(直奔 leave/ret)+3NOP, 直接返回 Join 结果=无规则的 user prompt; 中间无指令污染 rax/rbx; 对齐上游 b +0x24"
-    },
-    {
-      "id": "pending_trunc_reserve_bare_timer_50f",
-      "symbol": "pendingLineView",
-      "strategy": "replace_bytes",
-      "func_off": "0x5bc",
-      "original": "4883c1fd",
-      "patched": "4883c1f6",
-      "verify_after": "488b9424d80100",
-      "verify_after_off": 4,
-      "domain": "pending-line",
-      "note": "Site #50f: 文本截断预算给 bare timer 留 LABEL_RESERVE=10 列. lipgloss.Width 算出宽度后 sub frame/text 再 add rcx,-3, cmovg 传给 renderPendingPrefix; -3 -> -10 等长4B; 全函数唯一 width-3 预算(+0x3da/+0x3f7 是 concat 字符串长度非预算); 对齐上游 trunc_reserve 3->10"
-    },
-    {
-      "id": "sticky_header_one_line_30",
-      "symbol": "StickyPrompt",
-      "strategy": "replace_bytes",
-      "func_off": "0x2ef",
-      "original": "bb02000000",
-      "patched": "bb01000000",
-      "verify_after": "89d9c9c3",
-      "verify_after_off": 5,
-      "domain": "tui-styles",
-      "note": "Site #30: StickyPrompt 返回 1 元素 sticky header slice. mov ebx,2(slice len/cap) -> mov ebx,1; mov ecx,ebx; leave; ret 返回路径安全; 与 #31a/b/c 三处联动, 必须四处一致否则 header 错位; 对齐上游返回 len=1"
-    },
-    {
-      "id": "sticky_header_pin_height_31a",
-      "symbol": "pinHeader",
-      "strategy": "replace_bytes",
-      "func_off": "0x475",
-      "original": "488d4c0afe",
-      "patched": "488d4c0aff",
-      "verify_after": "4885c9ba0000",
-      "verify_after_off": 5,
-      "domain": "tui-styles",
-      "note": "Site #31a: pinHeader 1行 sticky header 高度. lea rcx,[rdx+rcx-2] -> -1 (header 行数减1); 1字节立即数; 函数内唯一; 与 #30/#32/#33 联动"
-    },
-    {
-      "id": "sticky_header_item_threshold_31b",
-      "symbol": "stickyPromptItem",
-      "strategy": "replace_bytes",
-      "func_off": "0x38",
-      "original": "488d7b02",
-      "patched": "488d7b01",
-      "verify_after": "48897c24304889",
-      "verify_after_off": 4,
-      "domain": "tui-styles",
-      "note": "Site #31b: stickyPromptItem 1行阈值. lea rdi,[rbx+2] -> +1; 1字节立即数; 函数内唯一"
-    },
-    {
-      "id": "sticky_header_at_hittest_31c",
-      "symbol": "stickyPromptAt",
-      "strategy": "replace_bytes",
-      "func_off": "0x12",
-      "original": "4883fb02",
-      "patched": "4883fb01",
-      "verify_after": "73238400488b88",
-      "verify_after_off": 4,
-      "domain": "tui-styles",
-      "note": "Site #31c: stickyPromptAt 1行点击命中测试. cmp rbx,2 -> cmp rbx,1; 1字节立即数; 函数内唯一"
-    },
-    {
-      "id": "collapsed_thought_width_54i",
-      "symbol": "collapsedThinkingSnippet",
-      "strategy": "replace_bytes",
-      "func_off": "0x1c",
-      "original": "4883c1fe",
-      "patched": "4883c1e8",
-      "verify_after": "4883f90fba0f00",
-      "verify_after_off": 4,
-      "domain": "cot-rendering",
-      "note": "Site #54i: collapsed thought 单行宽度. add rcx,-2 -> -24, 给 '∴ Thought for Ns (snippet)' 单行留位; 等长4B; 对齐上游 width-2 -> width-24"
-    },
-    {
-      "id": "color_scheme_force_mode_start_41",
-      "symbol": "rendererStart",
-      "strategy": "replace_bytes",
-      "func_off": "0x33b",
-      "original": "7421",
-      "patched": "9090",
-      "verify_after": "488b5038488b42",
-      "verify_after_off": 2,
-      "domain": "color-scheme",
-      "note": "Site #41: resume 时无条件写 mode 字符串. cmp byte [r10+0x61](ReportFocus) 后的 je +0x21 跳过 WriteString 改为 NOP NOP, 无条件写; 无栈操作安全; 对齐上游 tbz guard->NOP"
-    },
-    {
-      "id": "color_scheme_force_mode_close_42",
-      "symbol": "rendererClose",
-      "strategy": "replace_bytes",
-      "func_off": "0x1d1",
-      "original": "7429",
-      "patched": "9090",
-      "verify_after": "488b9424580100",
-      "verify_after_off": 2,
-      "domain": "color-scheme",
-      "note": "Site #42: exit/suspend 时无条件写 mode 字符串. cmp byte [rdx+0x61](ReportFocus) 后 je +0x29 改 NOP NOP; 无栈操作安全; 对齐上游 tbz guard->NOP"
-    },
-    {
-      "id": "color_scheme_dec2031_enable_44",
-      "strategy": "replace_at",
-      "anchor": "1b5b3f32303034681b5b3f",
-      "delta_off": "0x8",
-      "original": "1b5b3f3130303468",
-      "patched": "1b5b3f3230333168",
-      "domain": "color-scheme",
-      "note": "Site #44: focus-reporting 写字符串 ESC[?1004h -> ESC[?2031h (DEC mode 2031), 等长8B. anchor=前导2004h+共前缀ESC[? 全局唯一, 避开 reassertInputModes 里 movabs 内联的 1004h; 共前缀1b5b3f改后不变=>幂等. rendererStart/Flush 的 lea(0x3b71745/0x3b7266a)均指向此串"
-    },
-    {
-      "id": "color_scheme_dec2031_disable_45",
-      "strategy": "replace_at",
-      "anchor": "1b5b3f323030346c1b5b3f",
-      "delta_off": "0x8",
-      "original": "1b5b3f313030346c",
-      "patched": "1b5b3f323033316c",
-      "domain": "color-scheme",
-      "note": "Site #45: focus-reporting 写字符串 ESC[?1004l -> ESC[?2031l, 等长8B. anchor=前导2004l+共前缀ESC[? 全局唯一; rendererClose/Flush 的 lea(0x3b71b03/0x3b7263a)均指向此串"
-    },
-    {
-      "id": "color_scheme_force_mode_flush_43",
-      "symbol": "rendererFlush",
-      "strategy": "replace_bytes",
-      "func_off": "0x58b",
-      "original": "7535",
-      "patched": "eb35",
-      "verify_after": "4d85db745e48",
-      "verify_after_off": 2,
-      "domain": "color-scheme",
-      "note": "Site #43: flush 首帧无条件进 focus enable 块. jne +0x35 -> jmp +0x35 同目标(0x3b72662 写2031字符串); x64 变成每帧写2031而非仅首帧, 写操作幂等无害; 对齐上游 tbnz->b"
-    },
-    {
-      "id": "step_to_message_user_input_unlimited_7d",
-      "symbol": "stepToMessage",
-      "strategy": "replace_bytes",
-      "func_off": "0x905",
-      "original": "488bbc2438020000",
-      "patched": "31ff909090909090",
-      "verify_after": "eb1183fa17",
-      "verify_after_off": 8,
-      "domain": "context-window",
-      "note": "Site #7d: STEP_TYPE_USER_INPUT(0xe) 走 unlimited 不做64K截断. cmp edx,0xe 命中分支原本 mov rdi,[rsp+0x238](clamp槽,函数内唯一8B) -> xor edi,edi+6NOP, 与紧邻 0x17 unlimited 类型的 xor edi,edi 处理一致; 后续 test rdi,rdi; jg 不再跳入截断; 2字节分支跳转改法会让所有非0xe类型误入unlimited故弃用; 对齐上游 b.eq->b.ne 让0xe转zero-limit"
-    },
-    {
-      "id": "color_scheme_event_matcher_47_leaf",
-      "strategy": "color_scheme",
-      "domain": "color-scheme",
-      "note": "Site #47: .text 尾部 cave(0x46b8daf, VA 0x1446b97af) 写 54B+12CC matcher leaf. 输入 rbx=interface type, rcx=data; lea rdx,[Dark/Light 类型](RIP 相对,ASLR 安全) 命中则 rax=bgMsg.type,rbx=&zerobase 触发事件循环发 OSC11; 否则 rax=rbx,rbx=rcx 原样返回; 两跳都回 translateInputEvent leave;ret(0x143b77dd9)"
-    },
-    {
-      "id": "color_scheme_event_matcher_46_redirect",
-      "strategy": "color_scheme",
-      "domain": "color-scheme",
-      "note": "Site #46: translateInputEvent default 分支 mov rax,rbx;mov rbx,rcx(6B) -> jmp cave leaf(5B)+1NOP; 事件类型匹配转发到 #47 leaf; cave VA=0x1446b91af, rel32=0xb419d7; 与 #47 联动必须一起应用"
-    },
-    {
-      "id": "gateway_session_id_preserved_keepalive",
-      "strategy": "replace_at",
-      "anchor": "e865fdffff488b8c24a80000004885c9",
-      "delta_off": "0x10",
-      "original": "742a",
-      "patched": "eb2a",
-      "domain": "cache-keepalive",
-      "note": "Keepalive站点1: buildGatewayHTTPRequest 调用 setToolResultRoleToUser 后, test rcx,rcx; je 0x25158b2 (跳过 SessionId 清零块) 改为 jmp 同目标(eb2a), 无条件跳过清零 => 保留 GenerateContentRequest.SessionId; 对齐上游 cbz guard->b; 锚点含 call+mov+test 不含被改字节, 全局唯一 @0x2515876"
-    },
-    {
-      "id": "keepalive_preserve_full_prompt_prefix",
-      "strategy": "replace_at",
-      "anchor": "488b5020e802e973fc4989334989530848897020",
-      "delta_off": "0x14",
-      "original": "e852140000",
-      "patched": "9090909090",
-      "domain": "cache-keepalive",
-      "note": "Keepalive站点3b: beforeRequest 调用 trimLastBlock(5B call@0x389fa69) 改为 5×NOP, 保留完整 prompt prefix 供 keepalive 缓存; 调用后 rax 被覆盖返回值未用, NOP 安全; 对齐上游 bl trimLastBlock->NOP"
-    },
-    {
-      "id": "thought_never_joins_toolgroup_any_verbosity_52b",
-      "strategy": "replace_at",
-      "anchor": "0f859e0000004983fa04",
-      "delta_off": "0xa",
-      "original": "7522418139686967687519",
-      "patched": "9090418139686967689090",
-      "domain": "thought-grouping",
-      "note": "Site #52b: findLastToolGroupAbsIdx 里两处 jne 跳过 verbosity==high 的 thought 检查(cmp r10,4 + cmp [r9],\\\"high\\\"); NOP 掉这两个 jne(7522->9090 @0x3d610ea, 7519->9090 @0x3d610f5), 让所有 verbosity 都走 mov rbx,[rbx];test; jne return -1 的 thought 停止扫描; 对齐上游 b 直落读 thought 字段; 中间 cmp high 保留(结果无用); 前置 jne@0x3d610e2 依赖 cmp [r11+0x58],r15 保证 rbx 有效指针; 锚点全局唯一@0x3d610e2"
-    },
-    {
-      "id": "pending_no_phase_timer_shimmer_50j",
-      "strategy": "replace_at",
-      "anchor": "4889bc24e80000004084f6",
-      "delta_off": "0xb",
-      "original": "740b",
-      "patched": "9090",
-      "domain": "pending-line",
-      "note": "Site #50j: pendingLineView test sil,sil; je 0x3f8c3d4 (sil==0跳timer路径) 改为 2×NOP, 无条件落入空串快路径(xor ebx,ebx; xor eax,eax; jmp 0x3f8c48a), 抑制 activityPhaseTimer.elapsed 每阶段 shimmer(Thinking... 5s), 只保留 turn-wide aside; 对齐上游 NOP tbz gate; ⚠️先前误改成eb09(jmp强制走timer路径,语义相反)已修正为9090; 锚点含12B前缀+test sil,sil 全局唯一@0x3f8c3ba 不含被改字节"
-    },
-    {
-      "id": "pending_frame_single_space_49i",
-      "symbol": "pendingLineView",
-      "strategy": "replace_bytes",
-      "func_off": "0x47a",
-      "original": "be01000000",
-      "patched": "31f6909090",
-      "verify_after": "90e8fb9201",
-      "verify_after_off": 5,
-      "domain": "pending-line",
-      "note": "Site #49i: pendingLineView 给帧再补一个 \" \", 而帧本身已带一个空格 => 两个空格。x64 里该处是 concatstring2(buf=nil, a0=帧, a1=(\" \",1)): lea rdi,\" \" + mov esi,1。把第二串长度改 0(xor esi,esi)后 concat 原样返回帧, 与上游 mov x4,xzr 等价; 只动 a1 长度寄存器, 不碰指针与栈映射。"
-    },
-    {
-      "id": "site49k_pending_blank_row",
-      "strategy": "site49k_blank_row",
-      "domain": "pending-line",
-      "params": {
-        "sep_search": "0a0a",
-        "reserve_id": "site49j_pending_row_twice",
-        "reserve_note": "Site #49j: populateLayout 把待办行预留算两次((m.hidden==0) 那一项 lsl#1) => 空白行 + 待办行, 块高度恒定"
-      },
-      "note": "Site #49j+#49k: 对话与待办行之间固定一行空白(装饰行下面)。#49k 从 pendingDecoration 调用点与 concatstring3 调用点反推区段, 不写函数内绝对偏移; 非空待办行才拼 deko+sep+line, sep 双侧都有内容时 \"\\n\\n\" 否则 \"\\n\""
-    },
-    {
-      "id": "site34_cave",
-      "strategy": "site34_cave",
-      "domain": "palette-typography",
-      "note": "Site #34 等效: SetTerminalBackground 极性写入(+0x158)重定向到可执行 cave, 由 sil(1=dark/2=light) 算 237/254 写入 bg_byte(死表 cap MSB), 再跳回 +0x160。只用 rcx/rdx(该点均死), 不碰 rsp/栈映射; 写的是运行时才写的死表字节, patch 时保持 0。"
-    },
-    {
-      "id": "site21_user_prompt_bg",
-      "strategy": "site21_bg",
-      "domain": "palette-typography",
-      "note": "Site #21 等效: resolveStyles 里 UserPrompt 的 Bold(true) 改成 backgroundKey(0x800)+1字节颜色类型(接口 data 指向 .data 页尾死区活字节); 结构链=pal+0x40前景 set -> 648B Style 拷贝 -> Bold set -> 后续 pal+0xD0。与原版同一处语义, 无需 cave。"
-    },
-    {
-      "id": "site58_light_code_theme",
-      "strategy": "site58_leaves",
-      "domain": "code-theme",
-      "note": "Sites #58c-f 等效: 亮色(活字节254)时 CodeBlock 主题 native->github, Artifact 预览 terminal->light, markdown 缓存 themeGen 第63位混入极性; leaf 全部尾跳/回跳, 不 call Go。"
-    },
-    {
-      "id": "site54_folded_thought",
-      "strategy": "site54_fold",
-      "domain": "thinking-fold",
-      "note": "Sites #54a/#54c-d 等效: 折叠态思考行 = 箭头+Thought for 时长(无 token 数); 仅 expanded 且有 token 时保留 token。"
-    },
-    {
-      "id": "site54g_keep_snippet_with_answer",
-      "symbol": "stepContent",
-      "strategy": "replace_bytes",
-      "func_off": "0x1323",
-      "original": "7457",
-      "patched": "eb57",
-      "verify_after": "31c0bb0100000031c989",
-      "verify_after_off": 2,
-      "domain": "thinking-fold",
-      "note": "#54g 折叠思考即使带着答案也保留 snippet(标题): `test rcx,rcx; je 无snippet` 改为无条件 jmp 走 snippet 路径; 目标偏移不变(0x57)"
-    },
-    {
-      "id": "site54e_snippet_no_indent",
-      "symbol": "stepContent",
-      "strategy": "replace_bytes",
-      "func_off": "0x13a2",
-      "original": "b902000000",
-      "patched": "31c9909090",
-      "verify_after": "4889c74889de31c0488d",
-      "verify_after_off": 5,
-      "domain": "thinking-fold",
-      "note": "#54e 折叠 snippet 的 `  ` 前缀长度 2->0 (concatstring2 前两参数), 让 header+snippet 同行"
-    },
-    {
-      "id": "site54f_snippet_oneline",
-      "symbol": "stepContent",
-      "strategy": "replace_bytes",
-      "func_off": "0x143a",
-      "original": "be01000000",
-      "patched": "31f6909090",
-      "verify_after": "4989c04989d931c0488b",
-      "verify_after_off": 5,
-      "domain": "thinking-fold",
-      "note": "#54f 折叠 snippet 与 header 之间的 `\\n` 长度 1->0, 由两行变一行"
-    },
-    {
-      "id": "command_elbow_48a_reply_style",
-      "symbol": "renderCommandOutput",
-      "strategy": "replace_bytes",
-      "func_off": "0xafa",
-      "original": "488d9424501c0100",
-      "patched": "488d942460210100",
-      "verify_after": "bb0a000000",
-      "verify_after_off": 8,
-      "domain": "command-elbow",
-      "note": "#48a render.renderCommandOutput -> 肘部改用回复样式 Styles[+0x510](stock 借 Styles[0], 自 #21 后有用户条背景变灰块); x64 里把肘部 Style 拷贝源 lea rdx,[rsp+0x11c50] 改成 [rsp+0x12160](=+0x510)"
-    },
-    {
-      "id": "command_elbow_48c_line_style",
-      "symbol": "renderOutputLines",
-      "strategy": "replace_bytes",
-      "func_off": "0x4d6",
-      "original": "488db424a00b0000",
-      "patched": "488db42490060000",
-      "verify_after": "bf0a000000",
-      "verify_after_off": 8,
-      "domain": "command-elbow",
-      "note": "#48c render.renderOutputLines 第一个肘部 -> 改用该行自己的 lineStyle(上游 rol_line = 首个栈参数); x64 把 Style 拷贝源 lea rsi,[rsp+0xba0](第 3 个 Style 参数) 改成 [rsp+0x690](第 1 个)"
-    },
-    {
-      "id": "command_elbow_48d_line_style",
-      "symbol": "renderOutputLines",
-      "strategy": "replace_bytes",
-      "func_off": "0x78d",
-      "original": "488db424a00b0000",
-      "patched": "488db42490060000",
-      "verify_after": "bf0a000000",
-      "verify_after_off": 8,
-      "domain": "command-elbow",
-      "note": "#48d render.renderOutputLines 第二个肘部 -> 同 #48c 改用 lineStyle"
-    },
-    {
-      "id": "command_elbow_48b_reply_style",
-      "symbol": "renderStyledLines",
-      "strategy": "replace_bytes",
-      "func_off": "0x10b",
-      "original": "488db42408030000",
-      "patched": "488db42418080000",
-      "verify_after": "bf0a000000440f1036",
-      "verify_after_off": 8,
-      "domain": "command-elbow",
-      "note": "#48b render.renderStyledLines -> 肘部改用回复样式 Styles[+0x510](stock 借 Styles[0], 自 #21 后有用户条背景变灰块); x64 里把整份 Style 拷贝的源 lea rsi,[rsp+0x308] 改成 +0x818(=+0x308+0x510)"
-    },
-    {
-      "id": "site24_user_prompt_fullwidth",
-      "strategy": "site24_fullwidth",
-      "domain": "user-prompt",
-      "note": "#24 render.renderUserPrompt -> 用户提示整行背景条(上游 mov x5,#0x2800; str x5,[x4]; str x2,[x4,#0x78] 的 x64 等价: Style.props=0x2800 + width=终端宽度)"
-    },
-    {
-      "id": "site22_user_prompt_chevron",
-      "strategy": "site22_chevron",
-      "domain": "user-prompt",
-      "note": "#22 render.renderUserPrompt -> 首行前缀从不可见标记 U+206B 换成暗淡 `ESC[2m> ESC[22m`(上游 adr chevron; nop; mov x2,#0xb 的 x64 等价, 复用同一 concatstring2 调用)"
-    },
-    {
-      "id": "site7b_zero_max_tokens",
-      "strategy": "site7b_cave",
-      "domain": "context-window",
-      "note": "#7b config.applyFeatureProviderCheckpointOverrideConfig -> MergeConfigsDedup 之前把 expCp.MaxTokenLimit(+0xc) 清零, 实验默认值不能把 512K/900K 改回 256K(上游 24B: cbz x0; str wzr,[x0,#0xc]; 4xNOP 的 x64 等价)"
-    },
-    {
-      "id": "auto_compact_default_512k",
-      "strategy": "auto_compact_default",
-      "domain": "context-window",
-      "note": "#7e(上游 999468f) store.AutoCompactOverrideSpec -> AGY_CLI_AUTO_COMPACT_OVERRIDE 未设时默认「512K」; x64 用本函数 INT3 填充里的纯叶子(不调用 Go 函数, 栈图不变)"
-    },
-    {
-      "id": "auto_update_disable",
-      "strategy": "auto_update_disable",
-      "domain": "auto-update",
-      "note": "auto-update(上游 999468f) updater.triggerUpdateShared -> force 判断处直接跳到 disabled 出口, 后台静默更新永久关闭; 手动 `agy update`(runUpdateShared) 不受影响"
-    },
-    {
-      "id": "keepalive_telemetry",
-      "strategy": "keepalive_telemetry",
-      "domain": "cache-keepalive",
-      "note": "#keepalive 把 modelapiccpa 原生 keepalive 遥测打包进 StatusLineData.CacheKeepalive(打包格式/会话亲和/四态语义与上游一致; x64 用 .data 末页活字节 + trimLastBlock code cave)"
-    },
-    {
-      "id": "keepalive_routing",
-      "strategy": "keepalive_routing",
-      "domain": "cache-keepalive",
-      "note": "#2/#3a: nil FeatureProvider 也注册 keepalive(把 nil 守卫改成清槽直通); 带 parent_cascade_id 的 subagent 一律跳过 keepalive(上游把条件分支改成无条件 early return)"
-    },
-    {
-      "id": "keepalive_gateway_models",
-      "strategy": "keepalive_gateway_models",
-      "domain": "cache-keepalive",
-      "note": "#3a2/#3a3(上游 0f78ecf): 自定义网关占位模型(GPT/Devin, 枚举 0x536..0x555)不发 maxOutputTokens:1 保活触摸, 且 stopLocked 未命中出口也清残留遥测"
-    },
-    {
-      "id": "site51_drip_partial",
-      "strategy": "site51_stub",
-      "domain": "cot-rendering",
-      "note": "Site #51a-c: textDrip.flush 的两个\"没有下一步\"出口改成先问 cutAtRuneBoundary 的结果 —— 0(还没有答案) 就走 partial 路径把想了一半的步骤交给对话, 否则照旧返回; 不新增 call, GC 栈映射不变"
-    },
-    {
-      "id": "running_light_short_swing_49l",
-      "symbol": "runningLightWindow",
-      "strategy": "replace_bytes",
-      "func_off": "0x20",
-      "original": "4885c974444889d84889d34883f9ff750748f7d831d2eb08489948f7f90f1f004885f60f84900000004883feff750748f7d831d2eb05489948f7fe4829da488d42fdb9010000005dc331c089c331c95dc3",
-      "patched": "4889cfe94900000090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090",
-      "verify_after": "4885ff7456",
-      "verify_after_off": 81,
-      "domain": "tui-styles",
-      "note": "Site #49l: 短文本的跑马灯也来回摆。stock 短路径把 (now/step) % (n+w+6) 单向绕一圈; 让它在进长路径之前把 longStep 换成 step(`mov rdi,rcx; jmp +0x71`), 复用它已有的三角波(P=2(n+w+5), p=t%P, min(p,P-p)), 与上游把两条分支并到同一个尾巴等价"
-    },
-    {
-      "id": "site49_breathe",
-      "strategy": "site49_breathe",
-      "domain": "palette-typography",
-      "note": "#49a-c/#49e/#49f 会呼吸的 Gemini 星(24 帧真彩, 落已停用的 halloween.paint + 万圣节 logo 表 + spinner slice)、色带 5 色表原地替换、renderPendingLight 永远走主题渐变路径"
-    },
-    {
-      "id": "site56_verbs",
-      "strategy": "site56_verbs",
-      "domain": "pending-line",
-      "note": "#56a-b: 待办行按回合起点挑一个星象动词(24 词), 生成/思考/跑工具不再千篇一律 Thinking; 动词表落 halloween.paint 尾部, 取词 leaf 落 .agi49h, 拦截 activityCandidate 的标签路径"
-    },
-    {
-      "id": "site16_chevron_faint",
-      "strategy": "site16_chevron_faint",
-      "domain": "tui-styles",
-      "note": "#16 输入框 `>` chevron 原生 Faint(props/attrs |= 0x20, 上游在 resolveStyles 构造时折入的 x64 等价)"
-    },
-    {
-      "id": "site17_code_color",
-      "strategy": "site17_code_color",
-      "domain": "tui-styles",
-      "note": "#17 行内 code 的 Code.Color 从 Accent(palette+0x20) 换成 Warm Amber(palette+0xD0), x64 经参数副本桩等价"
-    },
-    {
-      "id": "site14_selection_reverse",
-      "strategy": "site14_selection_reverse",
-      "domain": "tui-styles",
-      "note": "#14 选中行原生 Reverse(props/attrs 清 fg|bg 置 reverse, 上游 Styles[+0x62e8] 构造改写的 x64 消费侧等价)"
-    },
-    {
-      "id": "site_palette",
-      "strategy": "site_palette",
-      "domain": "palette-typography",
-      "note": "#12/#13/#19/#20: terminal 调色板 accent 与 user prompt 变 nil(Primary Fg); ToolName 读 +0x10(无色 Bold); ToolArgs 改成原生 Faint"
-    },
-    {
-      "id": "site53_cot_block",
-      "strategy": "site53_cot_block",
-      "domain": "cot-rendering",
-      "note": "#53a-d: 展开态思考块 —— 运行中(未收尾)不造标题, 块顺序改成 body + \"\\n\" + 收尾行 `∴ Thought for <dur>[, <n> tokens]`(格式串落 .agi49h 0x3C0)"
-    },
-    {
-      "id": "site26_sticky",
-      "strategy": "site26_sticky",
-      "domain": "tui-styles",
-      "note": "#26/#27: 钉住的用户提示条 —— 首行前缀从 stock 的 `> ` 换成与 #22 共用的暗淡 `ESC[2m> ESC[22m`, 且跳过 ─── 规则串构造(strings.Repeat), 规则 ptr/len 直接置空"
-    },
-    {
-      "id": "site50_elapsed_aside",
-      "strategy": "site50_elapsed_aside",
-      "domain": "pending-line",
-      "note": "#50d-#50i: 待办行末尾的灰色旁注 (8s ⋅ thinking) / (1m 5s ⋅ deep in thought), 窄了先丢动词再丢整段; compactingLabel 改写成 elapsedSuffix(m, termWidth, textLen, kind), pendingLineView 的 phase-timer 死段改成调它, fitPendingLabel 把旁注排到 … 之后"
-    },
-    {
-      "id": "workEfficientlyShouldInclude_false",
-      "symbol": "mixins.(*WorkEfficientlySection).ShouldInclude",
-      "strategy": "replace_bytes",
-      "func_off": "0x0",
-      "original": "b801000000c3",
-      "patched": "31c0909090c3",
-      "verify_after": "cccccccc",
-      "verify_after_off": 6,
-      "domain": "work-efficiently",
-      "note": "上游 v1.5.19 work-efficiently 组(1/2): ShouldInclude 恒 false, 丢弃 949 字符的 <work_efficiently> 段。x64 入口 mov eax,1;ret(6B) -> xor eax,eax;nop*3;ret(6B), 后面 INT3 填充做锚点"
-    },
-    {
-      "id": "workEfficientlyReminderHook_nil",
-      "symbol": "prehooks.newWorkEfficientlyReminderHook.func1",
-      "strategy": "replace_bytes",
-      "func_off": "0x0",
-      "original": "493b66100f866f020000",
-      "patched": "31c031db31c9c3909090",
-      "verify_after": "554889e54883",
-      "verify_after_off": 10,
-      "domain": "work-efficiently",
-      "note": "上游 v1.5.19 work-efficiently 组(2/2): reminder hook 恒返回 (nil,nil), 去掉单工具轮后的 <SYSTEM_MESSAGE> 提醒。x64 Go ABI 返回 rax=result,rbx=err.itab,rcx=err.data(兄弟 newMessageDeliveryHook.func1 的 morestack 桩保存此三寄存器为证); 覆盖前10B(cmp+jbe 完整边界) -> xor eax,eax;xor ebx,ebx;xor ecx,ecx;ret;nop*3, 直接 ret 不执行从 push rbp 起的余下序言"
-    },
-    {
-      "id": "subagentModelsGate_bypass",
-      "symbol": "populatePlatformModels",
-      "strategy": "replace_bytes",
-      "func_off": "0x1e7",
-      "original": "7434",
-      "patched": "eb28",
-      "verify_after": "488b08904885c9",
-      "verify_after_off": 2,
-      "domain": "subagent-models",
-      "note": "上游 v1.5.19 subagent-models 组: 绕过 enable-subagent-dropdown-models gate, 解锁 invoke_subagent/agent.md/run_workflow 的显式下拉模型。mapaccess2_faststr 后 je false(+0x34->0x2ce06bd) -> jmp true(+0x28->0x2ce06b1 mov rax,[rsp+0x40] 载完整 FetchAvailableModelsResponse, fallthrough 到 call SubagentModelsFromAvailableModels)"
-    }
-  ]
+  {
+   "id": "canUpgradeTrailingThought_false",
+   "symbol": "canUpgradeTrailingThought",
+   "strategy": "return_const",
+   "value": 0,
+   "verify_after": [
+    "20ffffff4d3b6610",
+    "10ffffff4d3b6610",
+    "60ffffff4d3b6610"
+   ],
+   "verify_after_off": 4,
+   "domain": "thought-grouping",
+   "note": "return false: thought 永不并入其后的 tool group; 入口 lea r12,[rsp-0xe0](8B) 被补丁前4B覆盖, 末字节 ret 先于残片执行; 锚点取 lea 残片+cmp"
+  },
+  {
+   "id": "isInFlightThinkingOnly_false",
+   "symbol": "isInFlightThinkingOnly",
+   "strategy": "return_const",
+   "value": 0,
+   "verify_after": "7667554889e5",
+   "verify_after_off": 4,
+   "domain": "activity-label",
+   "note": "return false: 运行时保持 thoughts 可见; 入口 cmp rsp,[r14+0x10](4B) 被整条覆盖, 锚点取 jbe+push rbp+mov rbp,rsp"
+  },
+  {
+   "id": "tool_marks_redirect",
+   "strategy": "mark_redirect",
+   "domain": "tool-marks",
+   "note": "动态解析全部 marker 字形引用点(●->⋆ / ○->⊹ / swarm ●->✦); circle 字面量从 RunningDot 内容推断, marker 函数从符号表取, 字形写 .text 尾部 cave; 完全动态跟随升级"
+  },
+  {
+   "id": "checkpoint_no_256k_clamp",
+   "symbol": "GetCheckpointConfig",
+   "strategy": "replace_bytes",
+   "func_off": "0x128",
+   "original": "be00e803000f42f2",
+   "patched": "89d6909090909090",
+   "verify_after": "89742450",
+   "verify_after_off": 8,
+   "domain": "context-window",
+   "note": "移除 checkpoint 256K(0x3e800)上限: 原 mov esi,0x3e800;cmovb esi,edx(=min(edx,256K)) 改为 mov esi,edx+NOP, 让阈值不设上限; 锚点 mov [rsp+0x50],esi"
+  },
+  {
+   "id": "canMerge_thought_never_joins_toolgroup",
+   "symbol": "canMergeConsecutiveThoughts",
+   "strategy": "replace_bytes",
+   "func_off": "0x25c",
+   "original": "754e",
+   "patched": "eb4e",
+   "verify_after": [
+    "488b8c2460010000"
+   ],
+   "verify_after_off": 2,
+   "domain": "thought-grouping",
+   "note": "a thought never joins the tool group before it: isThoughtOnlyGroup=false 后, verbosity 长度!=6 的 jne false 改为无条件 jmp false(+0x4e->0x4bb93ec xor eax,eax), 跳过 medium+tool_group 检查; v1.5.30 结构: +0x25c 754e 是 len!=6 分支"
+  },
+  {
+   "id": "maxTokensForStep_no_64k_clamp",
+   "symbol": "getMaxTokensForStep",
+   "strategy": "replace_bytes",
+   "func_off": "0x1f",
+   "original": "8b09",
+   "patched": "31c9",
+   "verify_after": "eb0231c9",
+   "verify_after_off": 2,
+   "domain": "context-window",
+   "note": "disable 64K USER_INPUT clamp: 读 maxTokens 的 mov ecx,[rcx] 改为 xor ecx,ecx(恒返回0=不clamp), 2字节等长; 对齐上游 mov x0,xzr 语义; 另一路径(+0x23)本就是 xor ecx,ecx, 两路汇聚 movsxd rcx,ecx 均得0; 锚点 jmp+xor"
+  },
+  {
+   "id": "code_comment_gray_flicker_free",
+   "strategy": "replace_at",
+   "anchor": "3c656e74727920747970653d22436f6d6d656e7422207374796c653d226974616c696320",
+   "delta_off": "0x24",
+   "original": "23393939393939",
+   "patched": "23393739373937",
+   "domain": "code-theme",
+   "note": "flicker-free dark comments: <entry type=\"Comment\" style=\"italic #999999\"/> 上下文内 #999999 -> #979797(7B等长), 该上下文全局唯一(其余9处#999999不动); #979797离246(#949494)最近, 消除map遍历随机导致的每16ms闪烁"
+  },
+  {
+   "id": "compacting_shows_plain_label",
+   "symbol": "activityCandidate",
+   "strategy": "replace_bytes",
+   "func_off": "0xf7",
+   "original": "7409",
+   "patched": "9090",
+   "verify_after": "488b5424486690eb58",
+   "verify_after_off": 2,
+   "domain": "pending-line",
+   "note": "Compacting shows its plain label: cmp rax,7(Compacting) 后的 je 专用compactingLabel 分支改为 NOP NOP, 让 kind==7 fall-through 到普通 label 路径(0x3f6eb1a); 对齐上游把 b.eq compacting 改为 NOP"
+  },
+  {
+   "id": "pending_ellipsis_pv",
+   "symbol": "pendingLineView",
+   "strategy": "pending_ellipsis",
+   "nth": 1,
+   "domain": "pending-line",
+   "note": "Site #50a: pendingLineView 的 concatstring2(text,\"...\") 的 lea rdi,[rip+disp] 改指向已有 …(file 0x46bacbc), 3字节等长; 文本后显示 … 而非 ..."
+  },
+  {
+   "id": "pending_ellipsis_fit1",
+   "symbol": "fitPendingLabel",
+   "strategy": "pending_ellipsis",
+   "nth": 0,
+   "domain": "pending-line",
+   "note": "Site #50a: fitPendingLabel 第一处 concatstring2 的 ... -> … lea disp 重定向"
+  },
+  {
+   "id": "pending_ellipsis_fit2",
+   "symbol": "fitPendingLabel",
+   "strategy": "pending_ellipsis",
+   "nth": 2,
+   "domain": "pending-line",
+   "note": "Site #50a: fitPendingLabel 第二处 concatstring2 的 ... -> … lea disp 重定向"
+  },
+  {
+   "id": "activity_stamp_every_busy_state",
+   "symbol": "refreshActivityLabel",
+   "strategy": "replace_bytes",
+   "func_off": "0x50",
+   "original": "4883fa077433",
+   "patched": "4883fa007533",
+   "verify_after": "4c8b8424b0000000",
+   "verify_after_off": 6,
+   "domain": "pending-line",
+   "note": "Site #50b: cmp rdx,7(仅Compacting);je stamp 改为 cmp rdx,0;jne stamp, 让 start 时间戳在每种 non-idle 状态都标记(turn开始), idle(kind==0)才清除; 支撑 pending line 的 elapsed 计时"
+  },
+  {
+   "id": "thinking_shows_label_not_snippet",
+   "symbol": "activityCandidate",
+   "strategy": "replace_bytes",
+   "func_off": "0x72",
+   "original": "7579",
+   "patched": "eb79",
+   "verify_after": "488b5424484c8b0a",
+   "verify_after_off": 2,
+   "domain": "pending-line",
+   "note": "Site #51f: cmp rax,3(Thinking) 后的 jne 专用LastThinkingSnippet分支改为 jmp 无条件跳过(kind==3也跳到kind==4检查), 最终落 AgentState.Label 显示 'Thinking' 而非重复 thought 段落; 对齐上游 v1.5.14+ b.ne->b; 2字节等长目标偏移不变(+0x79)"
+  },
+  {
+   "id": "cot_no_two_space_indent",
+   "symbol": "thoughtBodyRows",
+   "strategy": "replace_bytes",
+   "func_off": "0x1ae",
+   "original": "b902000000",
+   "patched": "b900000000",
+   "verify_after": [
+    "e8889929fc",
+    "e8a82e89fb",
+    "e8c8c053fb"
+   ],
+   "verify_after_off": 5,
+   "domain": "cot-rendering",
+   "note": "Site #10: 唯一 concatstring2 前的 mov ecx,2 是 2空格段落前缀长度, 改为 mov ecx,0(等长5B), CoT 正文段落去掉 2 空格缩进; 对齐上游 orr x2,xzr,#2 -> mov x2,xzr"
+  },
+  {
+   "id": "light_band_step_medium_49g",
+   "symbol": "renderPendingLight",
+   "strategy": "replace_bytes",
+   "func_off": "0xc2",
+   "original": "be50000000",
+   "patched": "be64000000",
+   "verify_after": "eb0aba280000",
+   "verify_after_off": 5,
+   "domain": "tui-styles",
+   "note": "Site #49g: medium速度 mov eax,0x28;mov esi,0x50(80ms步长) 改 esi=0x64(100ms), 让 running light band 每100ms走一列而非80ms; 对齐上游 mov x4,#80->#100"
+  },
+  {
+   "id": "light_band_step_default_49g",
+   "symbol": "renderPendingLight",
+   "strategy": "replace_bytes",
+   "func_off": "0xce",
+   "original": "be50000000",
+   "patched": "be64000000",
+   "verify_after": "4c8b403090",
+   "verify_after_off": 5,
+   "domain": "tui-styles",
+   "note": "Site #49g: 默认速度第二处 mov esi,0x50->0x64(100ms步长), 与medium配对; 对齐上游第二处 mov x4,#80->#100"
+  },
+  {
+   "id": "halloween_no_theme_register_49d",
+   "symbol": "halloweenInit0",
+   "strategy": "replace_bytes",
+   "func_off": "0x20",
+   "original": [
+    "e8bb27b5ff",
+    "e85b1bafff",
+    "e85b66a5ff"
+   ],
+   "patched": "9090909090",
+   "verify_after": "c9c3",
+   "verify_after_off": 5,
+   "domain": "tui-styles",
+   "note": "Site #49d: halloween.init.0 唯一的 call theme.Register 改为 5*NOP, 停掉万圣节 logo 注册; 这样 theme.Resolve 返回 none, 让 Site #49f 走 Halloween 值作为 Gemini band; 对齐上游 bl theme.Register -> nop"
+  },
+  {
+   "id": "cot_header_arrow_to_star_9",
+   "strategy": "replace_at",
+   "anchor": "2054686f756768742050726f63657373",
+   "delta_off": "-0x3",
+   "original": "e296be",
+   "patched": "e288b4",
+   "domain": "cot-rendering",
+   "note": "Site #9: 唯一 ' Thought Process' 后缀字面量, 用负偏移-3回到首字节把 ▾(e296be) 改成 ∴(e288b4), 都是3字节UTF-8等长; 锚点用不含被改字节的后缀保证 apply 前后稳定(幂等); 上游 CoT 头 ▾ Thought... -> ∴ Thought..."
+  },
+  {
+   "id": "render_user_prompt_no_rule_25",
+   "symbol": "renderUserPrompt",
+   "strategy": "replace_bytes",
+   "func_off": "0x713",
+   "original": "488b8c24b8020000",
+   "patched": "e924000000909090",
+   "verify_after": [
+    "488d3d1ee06401",
+    "488d3d86cb7201",
+    "488d3d9e167501"
+   ],
+   "verify_after_off": 8,
+   "domain": "tui-styles",
+   "note": "Site #25: renderUserPrompt 去掉 ─── 规则前缀. strings.Join(lines,\"\\n\") 返回 (rax=ptr,rbx=len) 后, 原代码 concatstring3(rule,\"\\n\",joined) 拼接规则前缀; 改 8B 为 jmp +0x24(直奔 leave/ret)+3NOP, 直接返回 Join 结果=无规则的 user prompt; 中间无指令污染 rax/rbx; 对齐上游 b +0x24"
+  },
+  {
+   "id": "pending_trunc_reserve_bare_timer_50f",
+   "symbol": "pendingLineView",
+   "strategy": "replace_bytes",
+   "func_off": "0x5bc",
+   "original": "4883c1fd",
+   "patched": "4883c1f6",
+   "verify_after": "488b9424d80100",
+   "verify_after_off": 4,
+   "domain": "pending-line",
+   "note": "Site #50f: 文本截断预算给 bare timer 留 LABEL_RESERVE=10 列. lipgloss.Width 算出宽度后 sub frame/text 再 add rcx,-3, cmovg 传给 renderPendingPrefix; -3 -> -10 等长4B; 全函数唯一 width-3 预算(+0x3da/+0x3f7 是 concat 字符串长度非预算); 对齐上游 trunc_reserve 3->10"
+  },
+  {
+   "id": "sticky_header_one_line_30",
+   "symbol": "StickyPrompt",
+   "strategy": "replace_bytes",
+   "func_off": "0x2ef",
+   "original": "bb02000000",
+   "patched": "bb01000000",
+   "verify_after": "89d9c9c3",
+   "verify_after_off": 5,
+   "domain": "tui-styles",
+   "note": "Site #30: StickyPrompt 返回 1 元素 sticky header slice. mov ebx,2(slice len/cap) -> mov ebx,1; mov ecx,ebx; leave; ret 返回路径安全; 与 #31a/b/c 三处联动, 必须四处一致否则 header 错位; 对齐上游返回 len=1"
+  },
+  {
+   "id": "sticky_header_pin_height_31a",
+   "symbol": "pinHeader",
+   "strategy": "replace_bytes",
+   "func_off": "0x4d5",
+   "original": "488d5416fe",
+   "patched": "488d5416ff",
+   "verify_after": "4885d2be0000",
+   "verify_after_off": 5,
+   "domain": "tui-styles",
+   "note": "Site #31a: pinHeader 1行 sticky header 高度. lea rcx,[rdx+rcx-2] -> -1 (header 行数减1); 1字节立即数; 函数内唯一; 与 #30/#32/#33 联动"
+  },
+  {
+   "id": "sticky_header_item_threshold_31b",
+   "symbol": "stickyPromptItem",
+   "strategy": "replace_bytes",
+   "func_off": "0x38",
+   "original": "488d7b02",
+   "patched": "488d7b01",
+   "verify_after": "48897c24304889",
+   "verify_after_off": 4,
+   "domain": "tui-styles",
+   "note": "Site #31b: stickyPromptItem 1行阈值. lea rdi,[rbx+2] -> +1; 1字节立即数; 函数内唯一"
+  },
+  {
+   "id": "sticky_header_at_hittest_31c",
+   "symbol": "stickyPromptAt",
+   "strategy": "replace_bytes",
+   "func_off": "0x12",
+   "original": "4883fb02",
+   "patched": "4883fb01",
+   "verify_after": "73238400488b88",
+   "verify_after_off": 4,
+   "domain": "tui-styles",
+   "note": "Site #31c: stickyPromptAt 1行点击命中测试. cmp rbx,2 -> cmp rbx,1; 1字节立即数; 函数内唯一"
+  },
+  {
+   "id": "collapsed_thought_width_54i",
+   "symbol": "collapsedThinkingSnippet",
+   "strategy": "replace_bytes",
+   "func_off": "0x1c",
+   "original": "4883c1fe",
+   "patched": "4883c1e8",
+   "verify_after": "4883f90fba0f00",
+   "verify_after_off": 4,
+   "domain": "cot-rendering",
+   "note": "Site #54i: collapsed thought 单行宽度. add rcx,-2 -> -24, 给 '∴ Thought for Ns (snippet)' 单行留位; 等长4B; 对齐上游 width-2 -> width-24"
+  },
+  {
+   "id": "color_scheme_force_mode_start_41",
+   "symbol": "rendererStart",
+   "strategy": "replace_bytes",
+   "func_off": "0x33b",
+   "original": "7421",
+   "patched": "9090",
+   "verify_after": "488b5038488b42",
+   "verify_after_off": 2,
+   "domain": "color-scheme",
+   "note": "Site #41: resume 时无条件写 mode 字符串. cmp byte [r10+0x61](ReportFocus) 后的 je +0x21 跳过 WriteString 改为 NOP NOP, 无条件写; 无栈操作安全; 对齐上游 tbz guard->NOP"
+  },
+  {
+   "id": "color_scheme_force_mode_close_42",
+   "symbol": "rendererClose",
+   "strategy": "replace_bytes",
+   "func_off": "0x1d1",
+   "original": "7429",
+   "patched": "9090",
+   "verify_after": "488b9424580100",
+   "verify_after_off": 2,
+   "domain": "color-scheme",
+   "note": "Site #42: exit/suspend 时无条件写 mode 字符串. cmp byte [rdx+0x61](ReportFocus) 后 je +0x29 改 NOP NOP; 无栈操作安全; 对齐上游 tbz guard->NOP"
+  },
+  {
+   "id": "color_scheme_dec2031_enable_44",
+   "strategy": "replace_at",
+   "anchor": "1b5b3f32303034681b5b3f",
+   "delta_off": "0x8",
+   "original": "1b5b3f3130303468",
+   "patched": "1b5b3f3230333168",
+   "domain": "color-scheme",
+   "note": "Site #44: focus-reporting 写字符串 ESC[?1004h -> ESC[?2031h (DEC mode 2031), 等长8B. anchor=前导2004h+共前缀ESC[? 全局唯一, 避开 reassertInputModes 里 movabs 内联的 1004h; 共前缀1b5b3f改后不变=>幂等. rendererStart/Flush 的 lea(0x3b71745/0x3b7266a)均指向此串"
+  },
+  {
+   "id": "color_scheme_dec2031_disable_45",
+   "strategy": "replace_at",
+   "anchor": "1b5b3f323030346c1b5b3f",
+   "delta_off": "0x8",
+   "original": "1b5b3f313030346c",
+   "patched": "1b5b3f323033316c",
+   "domain": "color-scheme",
+   "note": "Site #45: focus-reporting 写字符串 ESC[?1004l -> ESC[?2031l, 等长8B. anchor=前导2004l+共前缀ESC[? 全局唯一; rendererClose/Flush 的 lea(0x3b71b03/0x3b7263a)均指向此串"
+  },
+  {
+   "id": "color_scheme_force_mode_flush_43",
+   "symbol": "rendererFlush",
+   "strategy": "replace_bytes",
+   "func_off": "0x58b",
+   "original": "7535",
+   "patched": "eb35",
+   "verify_after": "4d85db745e48",
+   "verify_after_off": 2,
+   "domain": "color-scheme",
+   "note": "Site #43: flush 首帧无条件进 focus enable 块. jne +0x35 -> jmp +0x35 同目标(0x3b72662 写2031字符串); x64 变成每帧写2031而非仅首帧, 写操作幂等无害; 对齐上游 tbnz->b"
+  },
+  {
+   "id": "step_to_message_user_input_unlimited_7d",
+   "symbol": "stepToMessage",
+   "strategy": "replace_bytes",
+   "func_off": "0x93c",
+   "original": "488bbc2430020000",
+   "patched": "31ff909090909090",
+   "verify_after": [
+    "eb1a4183f8"
+   ],
+   "verify_after_off": 8,
+   "domain": "context-window",
+   "note": "Site #7d: STEP_TYPE_USER_INPUT(0xe) 走 unlimited 不做64K截断. cmp edx,0xe 命中分支原本 mov rdi,[rsp+0x238](clamp槽,函数内唯一8B) -> xor edi,edi+6NOP, 与紧邻 0x17 unlimited 类型的 xor edi,edi 处理一致; 后续 test rdi,rdi; jg 不再跳入截断; 2字节分支跳转改法会让所有非0xe类型误入unlimited故弃用; 对齐上游 b.eq->b.ne 让0xe转zero-limit"
+  },
+  {
+   "id": "color_scheme_event_matcher_47_leaf",
+   "strategy": "color_scheme",
+   "domain": "color-scheme",
+   "note": "Site #47: .text 尾部 cave(0x46b8daf, VA 0x1446b97af) 写 54B+12CC matcher leaf. 输入 rbx=interface type, rcx=data; lea rdx,[Dark/Light 类型](RIP 相对,ASLR 安全) 命中则 rax=bgMsg.type,rbx=&zerobase 触发事件循环发 OSC11; 否则 rax=rbx,rbx=rcx 原样返回; 两跳都回 translateInputEvent leave;ret(0x143b77dd9)"
+  },
+  {
+   "id": "color_scheme_event_matcher_46_redirect",
+   "strategy": "color_scheme",
+   "domain": "color-scheme",
+   "note": "Site #46: translateInputEvent default 分支 mov rax,rbx;mov rbx,rcx(6B) -> jmp cave leaf(5B)+1NOP; 事件类型匹配转发到 #47 leaf; cave VA=0x1446b91af, rel32=0xb419d7; 与 #47 联动必须一起应用"
+  },
+  {
+   "id": "gateway_session_id_preserved_keepalive",
+   "strategy": "replace_at",
+   "anchor": "e865fdffff488b8c24a00000004885c9",
+   "delta_off": "0x10",
+   "original": "742a",
+   "patched": "eb2a",
+   "domain": "cache-keepalive",
+   "note": "Keepalive站点1: buildGatewayHTTPRequest 调用 setToolResultRoleToUser 后, test rcx,rcx; je 0x25158b2 (跳过 SessionId 清零块) 改为 jmp 同目标(eb2a), 无条件跳过清零 => 保留 GenerateContentRequest.SessionId; 对齐上游 cbz guard->b; 锚点含 call+mov+test 不含被改字节, 全局唯一 @0x2515876"
+  },
+  {
+   "id": "keepalive_preserve_full_prompt_prefix",
+   "strategy": "replace_at",
+   "anchor": "488b5020e8223600fc4989334989530848897020",
+   "delta_off": "0x14",
+   "original": "e8d2140000",
+   "patched": "9090909090",
+   "domain": "cache-keepalive",
+   "note": "Keepalive站点3b: beforeRequest 调用 trimLastBlock(5B call@0x389fa69) 改为 5×NOP, 保留完整 prompt prefix 供 keepalive 缓存; 调用后 rax 被覆盖返回值未用, NOP 安全; 对齐上游 bl trimLastBlock->NOP"
+  },
+  {
+   "id": "thought_never_joins_toolgroup_any_verbosity_52b",
+   "strategy": "replace_at",
+   "anchor": "0f85990000004983fa04",
+   "delta_off": "0xa",
+   "original": "7522418139686967687519",
+   "patched": "9090418139686967689090",
+   "domain": "thought-grouping",
+   "note": "Site #52b: findLastToolGroupAbsIdx 里两处 jne 跳过 verbosity==high 的 thought 检查(cmp r10,4 + cmp [r9],\\\"high\\\"); NOP 掉这两个 jne(7522->9090 @0x3d610ea, 7519->9090 @0x3d610f5), 让所有 verbosity 都走 mov rbx,[rbx];test; jne return -1 的 thought 停止扫描; 对齐上游 b 直落读 thought 字段; 中间 cmp high 保留(结果无用); 前置 jne@0x3d610e2 依赖 cmp [r11+0x58],r15 保证 rbx 有效指针; 锚点全局唯一@0x3d610e2"
+  },
+  {
+   "id": "pending_no_phase_timer_shimmer_50j",
+   "strategy": "replace_at",
+   "anchor": "4889bc24e80000004084f6",
+   "delta_off": "0xb",
+   "original": "7409",
+   "patched": "9090",
+   "domain": "pending-line",
+   "note": "Site #50j: pendingLineView test sil,sil; je 0x3f8c3d4 (sil==0跳timer路径) 改为 2×NOP, 无条件落入空串快路径(xor ebx,ebx; xor eax,eax; jmp 0x3f8c48a), 抑制 activityPhaseTimer.elapsed 每阶段 shimmer(Thinking... 5s), 只保留 turn-wide aside; 对齐上游 NOP tbz gate; ⚠️先前误改成eb09(jmp强制走timer路径,语义相反)已修正为9090; 锚点含12B前缀+test sil,sil 全局唯一@0x3f8c3ba 不含被改字节"
+  },
+  {
+   "id": "pending_frame_single_space_49i",
+   "symbol": "pendingLineView",
+   "strategy": "replace_bytes",
+   "func_off": "0x47c",
+   "original": "be01000000",
+   "patched": "31f6909090",
+   "verify_after": [
+    "e81a1720fb"
+   ],
+   "verify_after_off": 5,
+   "domain": "pending-line",
+   "note": "Site #49i: pendingLineView 给帧再补一个 \" \", 而帧本身已带一个空格 => 两个空格。x64 里该处是 concatstring2(buf=nil, a0=帧, a1=(\" \",1)): lea rdi,\" \" + mov esi,1。把第二串长度改 0(xor esi,esi)后 concat 原样返回帧, 与上游 mov x4,xzr 等价; 只动 a1 长度寄存器, 不碰指针与栈映射。"
+  },
+  {
+   "id": "site49k_pending_blank_row",
+   "strategy": "site49k_blank_row",
+   "domain": "pending-line",
+   "params": {
+    "sep_search": "0a0a",
+    "reserve_id": "site49j_pending_row_twice",
+    "reserve_note": "Site #49j: populateLayout 把待办行预留算两次((m.hidden==0) 那一项 lsl#1) => 空白行 + 待办行, 块高度恒定"
+   },
+   "note": "Site #49j+#49k: 对话与待办行之间固定一行空白(装饰行下面)。#49k 从 pendingDecoration 调用点与 concatstring3 调用点反推区段, 不写函数内绝对偏移; 非空待办行才拼 deko+sep+line, sep 双侧都有内容时 \"\\n\\n\" 否则 \"\\n\""
+  },
+  {
+   "id": "site34_cave",
+   "strategy": "site34_cave",
+   "domain": "palette-typography",
+   "note": "Site #34 等效: SetTerminalBackground 极性写入(+0x158)重定向到可执行 cave, 由 sil(1=dark/2=light) 算 237/254 写入 bg_byte(死表 cap MSB), 再跳回 +0x160。只用 rcx/rdx(该点均死), 不碰 rsp/栈映射; 写的是运行时才写的死表字节, patch 时保持 0。"
+  },
+  {
+   "id": "site21_user_prompt_bg",
+   "strategy": "site21_bg",
+   "domain": "palette-typography",
+   "note": "Site #21 等效: resolveStyles 里 UserPrompt 的 Bold(true) 改成 backgroundKey(0x800)+1字节颜色类型(接口 data 指向 .data 页尾死区活字节); 结构链=pal+0x40前景 set -> 648B Style 拷贝 -> Bold set -> 后续 pal+0xD0。与原版同一处语义, 无需 cave。"
+  },
+  {
+   "id": "site58_light_code_theme",
+   "strategy": "site58_leaves",
+   "domain": "code-theme",
+   "note": "Sites #58c-f 等效: 亮色(活字节254)时 CodeBlock 主题 native->github, Artifact 预览 terminal->light, markdown 缓存 themeGen 第63位混入极性; leaf 全部尾跳/回跳, 不 call Go。"
+  },
+  {
+   "id": "site54_folded_thought",
+   "strategy": "site54_fold",
+   "domain": "thinking-fold",
+   "note": "Sites #54a/#54c-d 等效: 折叠态思考行 = 箭头+Thought for 时长(无 token 数); 仅 expanded 且有 token 时保留 token。"
+  },
+  {
+   "id": "site54g_keep_snippet_with_answer",
+   "symbol": "stepContent",
+   "strategy": "replace_bytes",
+   "func_off": "0x1323",
+   "original": "7457",
+   "patched": "eb57",
+   "verify_after": "31c0bb0100000031c989",
+   "verify_after_off": 2,
+   "domain": "thinking-fold",
+   "note": "#54g 折叠思考即使带着答案也保留 snippet(标题): `test rcx,rcx; je 无snippet` 改为无条件 jmp 走 snippet 路径; 目标偏移不变(0x57)"
+  },
+  {
+   "id": "site54e_snippet_no_indent",
+   "symbol": "stepContent",
+   "strategy": "site54_snippet_len",
+   "kind": "e",
+   "verify_after": "4889c74889de31c0488d",
+   "domain": "thinking-fold",
+   "note": "#54e 折叠 snippet 的 `  ` 前缀长度 2->0 (concatstring2 前两参数), 让 header+snippet 同行"
+  },
+  {
+   "id": "site54f_snippet_oneline",
+   "symbol": "stepContent",
+   "strategy": "site54_snippet_len",
+   "kind": "f",
+   "verify_after": "4989c04989d931c0488b",
+   "domain": "thinking-fold",
+   "note": "#54f 折叠 snippet 与 header 之间的 `\\n` 长度 1->0, 由两行变一行"
+  },
+  {
+   "id": "command_elbow_48a_reply_style",
+   "symbol": "renderCommandOutput",
+   "strategy": "command_elbow_reply",
+   "domain": "command-elbow",
+   "note": "#48a render.renderCommandOutput -> 肘部改用回复样式(回复正文刚用过的那个样式), 不用 Styles[0](自 #21 后有用户条背景变灰块); 按 `⎿` 串锚动态推导回复样式偏移, 跨版本栈帧不变"
+  },
+  {
+   "id": "command_elbow_48c_line_style",
+   "symbol": "renderOutputLines",
+   "strategy": "replace_bytes",
+   "func_off": "0x4d6",
+   "original": "488db424a00b0000",
+   "patched": "488db42490060000",
+   "verify_after": "bf0a000000",
+   "verify_after_off": 8,
+   "domain": "command-elbow",
+   "note": "#48c render.renderOutputLines 第一个肘部 -> 改用该行自己的 lineStyle(上游 rol_line = 首个栈参数); x64 把 Style 拷贝源 lea rsi,[rsp+0xba0](第 3 个 Style 参数) 改成 [rsp+0x690](第 1 个)"
+  },
+  {
+   "id": "command_elbow_48d_line_style",
+   "symbol": "renderOutputLines",
+   "strategy": "replace_bytes",
+   "func_off": "0x78d",
+   "original": "488db424a00b0000",
+   "patched": "488db42490060000",
+   "verify_after": "bf0a000000",
+   "verify_after_off": 8,
+   "domain": "command-elbow",
+   "note": "#48d render.renderOutputLines 第二个肘部 -> 同 #48c 改用 lineStyle"
+  },
+  {
+   "id": "command_elbow_48b_reply_style",
+   "symbol": "renderStyledLines",
+   "strategy": "replace_bytes",
+   "func_off": "0x10b",
+   "original": "488db42408030000",
+   "patched": "488db42418080000",
+   "verify_after": "bf0a000000440f1036",
+   "verify_after_off": 8,
+   "domain": "command-elbow",
+   "note": "#48b render.renderStyledLines -> 肘部改用回复样式 Styles[+0x510](stock 借 Styles[0], 自 #21 后有用户条背景变灰块); x64 里把整份 Style 拷贝的源 lea rsi,[rsp+0x308] 改成 +0x818(=+0x308+0x510)"
+  },
+  {
+   "id": "site24_user_prompt_fullwidth",
+   "strategy": "site24_fullwidth",
+   "domain": "user-prompt",
+   "note": "#24 render.renderUserPrompt -> 用户提示整行背景条(上游 mov x5,#0x2800; str x5,[x4]; str x2,[x4,#0x78] 的 x64 等价: Style.props=0x2800 + width=终端宽度)"
+  },
+  {
+   "id": "site22_user_prompt_chevron",
+   "strategy": "site22_chevron",
+   "domain": "user-prompt",
+   "note": "#22 render.renderUserPrompt -> 首行前缀从不可见标记 U+206B 换成暗淡 `ESC[2m> ESC[22m`(上游 adr chevron; nop; mov x2,#0xb 的 x64 等价, 复用同一 concatstring2 调用)"
+  },
+  {
+   "id": "site7b_zero_max_tokens",
+   "strategy": "site7b_cave",
+   "domain": "context-window",
+   "note": "#7b config.applyFeatureProviderCheckpointOverrideConfig -> MergeConfigsDedup 之前把 expCp.MaxTokenLimit(+0xc) 清零, 实验默认值不能把 512K/900K 改回 256K(上游 24B: cbz x0; str wzr,[x0,#0xc]; 4xNOP 的 x64 等价)"
+  },
+  {
+   "id": "auto_compact_default_512k",
+   "strategy": "auto_compact_default",
+   "domain": "context-window",
+   "note": "#7e(上游 999468f) store.AutoCompactOverrideSpec -> AGY_CLI_AUTO_COMPACT_OVERRIDE 未设时默认「512K」; x64 用本函数 INT3 填充里的纯叶子(不调用 Go 函数, 栈图不变)"
+  },
+  {
+   "id": "auto_update_disable",
+   "strategy": "auto_update_disable",
+   "domain": "auto-update",
+   "note": "auto-update(上游 999468f) updater.triggerUpdateShared -> force 判断处直接跳到 disabled 出口, 后台静默更新永久关闭; 手动 `agy update`(runUpdateShared) 不受影响"
+  },
+  {
+   "id": "auto_resume_disable",
+   "strategy": "auto_resume_disable",
+   "domain": "auto-resume",
+   "note": "auto-resume(上游 54aa7c9) jetbox_summaries_store.(*Store).InterruptedConversationIDs -> 返回 nil slice, 禁用跨进程重启自动恢复, 防止多个 agy 实例互相抢活动会话/写坏 step_index"
+  },
+  {
+   "id": "keepalive_telemetry",
+   "strategy": "keepalive_telemetry",
+   "domain": "cache-keepalive",
+   "note": "#keepalive 把 modelapiccpa 原生 keepalive 遥测打包进 StatusLineData.CacheKeepalive(打包格式/会话亲和/四态语义与上游一致; x64 用 .data 末页活字节 + trimLastBlock code cave)"
+  },
+  {
+   "id": "keepalive_routing",
+   "strategy": "keepalive_routing",
+   "domain": "cache-keepalive",
+   "note": "#2/#3a: nil FeatureProvider 也注册 keepalive(把 nil 守卫改成清槽直通); 带 parent_cascade_id 的 subagent 一律跳过 keepalive(上游把条件分支改成无条件 early return)"
+  },
+  {
+   "id": "keepalive_gateway_models",
+   "strategy": "keepalive_gateway_models",
+   "domain": "cache-keepalive",
+   "note": "#3a2/#3a3(上游 0f78ecf): 自定义网关占位模型(GPT/Devin, 枚举 0x536..0x555)不发 maxOutputTokens:1 保活触摸, 且 stopLocked 未命中出口也清残留遥测"
+  },
+  {
+   "id": "site51_drip_partial",
+   "strategy": "site51_stub",
+   "domain": "cot-rendering",
+   "note": "Site #51a-c: textDrip.flush 的两个\"没有下一步\"出口改成先问 cutAtRuneBoundary 的结果 —— 0(还没有答案) 就走 partial 路径把想了一半的步骤交给对话, 否则照旧返回; 不新增 call, GC 栈映射不变"
+  },
+  {
+   "id": "running_light_short_swing_49l",
+   "symbol": "runningLightWindow",
+   "strategy": "replace_bytes",
+   "func_off": "0x20",
+   "original": "4885c974444889d84889d34883f9ff750748f7d831d2eb08489948f7f90f1f004885f60f84900000004883feff750748f7d831d2eb05489948f7fe4829da488d42fdb9010000005dc331c089c331c95dc3",
+   "patched": "4889cfe94900000090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090",
+   "verify_after": "4885ff7456",
+   "verify_after_off": 81,
+   "domain": "tui-styles",
+   "note": "Site #49l: 短文本的跑马灯也来回摆。stock 短路径把 (now/step) % (n+w+6) 单向绕一圈; 让它在进长路径之前把 longStep 换成 step(`mov rdi,rcx; jmp +0x71`), 复用它已有的三角波(P=2(n+w+5), p=t%P, min(p,P-p)), 与上游把两条分支并到同一个尾巴等价"
+  },
+  {
+   "id": "site49_breathe",
+   "strategy": "site49_breathe",
+   "domain": "palette-typography",
+   "note": "#49a-c/#49e/#49f 会呼吸的 Gemini 星(24 帧真彩, 落已停用的 halloween.paint + 万圣节 logo 表 + spinner slice)、色带 5 色表原地替换、renderPendingLight 永远走主题渐变路径"
+  },
+  {
+   "id": "site56_verbs",
+   "strategy": "site56_verbs",
+   "domain": "pending-line",
+   "note": "#56a-b: 待办行按回合起点挑一个星象动词(24 词), 生成/思考/跑工具不再千篇一律 Thinking; 动词表落 halloween.paint 尾部, 取词 leaf 落 .agi49h, 拦截 activityCandidate 的标签路径"
+  },
+  {
+   "id": "site16_chevron_faint",
+   "strategy": "site16_chevron_faint",
+   "domain": "tui-styles",
+   "note": "#16 输入框 `>` chevron 原生 Faint(props/attrs |= 0x20, 上游在 resolveStyles 构造时折入的 x64 等价)"
+  },
+  {
+   "id": "site17_code_color",
+   "strategy": "site17_code_color",
+   "domain": "tui-styles",
+   "note": "#17 行内 code 的 Code.Color 从 Accent(palette+0x20) 换成 Warm Amber(palette+0xD0), x64 经参数副本桩等价"
+  },
+  {
+   "id": "site14_selection_reverse",
+   "strategy": "site14_selection_reverse",
+   "domain": "tui-styles",
+   "note": "#14 选中行原生 Reverse(props/attrs 清 fg|bg 置 reverse, 上游 Styles[+0x62e8] 构造改写的 x64 消费侧等价)"
+  },
+  {
+   "id": "site_palette",
+   "strategy": "site_palette",
+   "domain": "palette-typography",
+   "note": "#12/#13/#19/#20: terminal 调色板 accent 与 user prompt 变 nil(Primary Fg); ToolName 读 +0x10(无色 Bold); ToolArgs 改成原生 Faint"
+  },
+  {
+   "id": "site53_cot_block",
+   "strategy": "site53_cot_block",
+   "domain": "cot-rendering",
+   "note": "#53a-d: 展开态思考块 —— 运行中(未收尾)不造标题, 块顺序改成 body + \"\\n\" + 收尾行 `∴ Thought for <dur>[, <n> tokens]`(格式串落 .agi49h 0x3C0)"
+  },
+  {
+   "id": "site26_sticky",
+   "strategy": "site26_sticky",
+   "domain": "tui-styles",
+   "note": "#26/#27: 钉住的用户提示条 —— 首行前缀从 stock 的 `> ` 换成与 #22 共用的暗淡 `ESC[2m> ESC[22m`, 且跳过 ─── 规则串构造(strings.Repeat), 规则 ptr/len 直接置空"
+  },
+  {
+   "id": "site50_elapsed_aside",
+   "strategy": "site50_elapsed_aside",
+   "domain": "pending-line",
+   "note": "#50d-#50i: 待办行末尾的灰色旁注 (8s ⋅ thinking) / (1m 5s ⋅ deep in thought), 窄了先丢动词再丢整段; compactingLabel 改写成 elapsedSuffix(m, termWidth, textLen, kind), pendingLineView 的 phase-timer 死段改成调它, fitPendingLabel 把旁注排到 … 之后"
+  },
+  {
+   "id": "workEfficientlyShouldInclude_false",
+   "symbol": "mixins.(*WorkEfficientlySection).ShouldInclude",
+   "strategy": "replace_bytes",
+   "func_off": "0x0",
+   "original": "b801000000c3",
+   "patched": "31c0909090c3",
+   "verify_after": "cccccccc",
+   "verify_after_off": 6,
+   "domain": "work-efficiently",
+   "note": "上游 v1.5.19 work-efficiently 组(1/2): ShouldInclude 恒 false, 丢弃 949 字符的 <work_efficiently> 段。x64 入口 mov eax,1;ret(6B) -> xor eax,eax;nop*3;ret(6B), 后面 INT3 填充做锚点"
+  },
+  {
+   "id": "workEfficientlyReminderHook_nil",
+   "symbol": "prehooks.newWorkEfficientlyReminderHook.func1",
+   "strategy": "replace_bytes",
+   "func_off": "0x0",
+   "original": "493b66100f866f020000",
+   "patched": "31c031db31c9c3909090",
+   "verify_after": "554889e54883",
+   "verify_after_off": 10,
+   "domain": "work-efficiently",
+   "note": "上游 v1.5.19 work-efficiently 组(2/2): reminder hook 恒返回 (nil,nil), 去掉单工具轮后的 <SYSTEM_MESSAGE> 提醒。x64 Go ABI 返回 rax=result,rbx=err.itab,rcx=err.data(兄弟 newMessageDeliveryHook.func1 的 morestack 桩保存此三寄存器为证); 覆盖前10B(cmp+jbe 完整边界) -> xor eax,eax;xor ebx,ebx;xor ecx,ecx;ret;nop*3, 直接 ret 不执行从 push rbp 起的余下序言"
+  },
+  {
+   "id": "subagentModelsGate_bypass",
+   "symbol": "populatePlatformModels",
+   "strategy": "replace_bytes",
+   "func_off": "0x1e7",
+   "original": [
+    "7464"
+   ],
+   "patched": "eb6a",
+   "verify_after": "488b104885d2",
+   "verify_after_off": 2,
+   "domain": "subagent-models",
+   "note": "上游 v1.5.19 subagent-models 组: 绕过 enable-subagent-dropdown-models gate。mapaccess2_faststr 后 je 0x318d28d(+0xad, gate=false) -> jmp +0xb3(mov rax,[rsp+0x40] 载完整 FetchAvailableModelsResponse, fallthrough 到 SubagentModels 调用)"
+  }
+ ]
 }

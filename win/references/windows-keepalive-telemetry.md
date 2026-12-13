@@ -248,3 +248,31 @@ v1.5.20 Windows 实测锚点:
 
 顺带上游同 commit 的 `statusline.sh` 改动也一并移植: `win/statusline_win.sh` 增加
 `*devin*6?2*astra*` / `*sol*` / `*6?2*astra*` / `*sol*` 四个模型缩写 case(与上游同序同文案)。
+
+## 版本漂移表 (v1.5.27 / v1.5.30)
+
+第 2/3 节的绝对 fo 是 v1.5.18 的。之后每版函数整体搬迁, 但**相对结构不变**,
+所以脚本里只维护「符号 + 段内 delta」:
+
+| 符号 | v1.5.27 | v1.5.30 |
+| --- | --- | --- |
+| `modelapiccpa.keepAlivePings` | `0x3dd6560` | `0x4095e80` |
+| `modelapiccpa.(*keepAlives).beforeRequest` | — | `0x4095f20` |
+| `modelapiccpa.(*keepAlives).scheduleNextPingLocked` | — | `0x4096d40` |
+| `modelapiccpa.(*keepAlives).ping` | — | `0x4096ec0` |
+| `modelapiccpa.(*keepAlives).stopLocked` | — | `0x4097620` |
+| `modelapiccpa.trimLastBlock` | `0x3dd8000` | `0x40979a0` |
+| `store.BuildStatusLineData` | `0x489a920` | `0x4c17de0` |
+
+| 站点常量 | v1.5.18 | v1.5.27 | v1.5.30 |
+| --- | --- | --- | --- |
+| `_BSL_HOOK_DELTA` (`BuildStatusLineData` 尾 `48 89 c8 c9 c3` 的桩偏移) | `0xFDF` | `0xFE6` | `0xF36` |
+| `_BSL_FIELD_READ_DELTA` (字段读取 `mov r??,[..]`) | `0x8AA` (rdi 基址) | `0x8A7` (rsi 基址) | `0x8C7` (rdx 基址) |
+| `keepalive_preserve` 锚 | — | `488b5020e802122cfc...` (delta `0x14`) | `488b5020e8223600fc4989334989530848897020` |
+| `#2` K2 路由桩落点 | `.text` 尾洞 | `.text` 尾洞 | `.agi49h +0x600` |
+
+v1.5.30 的 `trimLastBlock` 仍在 pclntab 里(唯一 caller 被 NOP 后才"死"), 所以 864B
+code cave 依旧可以直接 `call` Go 运行时函数, 不需要额外栈映射。
+
+幂等坑: K2 桩搬到 `.agi49h` 后, 3 字节 magic(`K2\x01`)全文件搜索会出现大量假阳性,
+`keepalive_routing` 的 resolver 改为「读现存 `jmp` 的目标地址 -> 在该地址反查 magic」。

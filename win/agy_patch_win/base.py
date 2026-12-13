@@ -82,6 +82,7 @@ __all__ = [
     "_K2_STOCK",
     "_K2_MAGIC",
     "_K2_STUB_LEN",
+"_K2_STUB_DELTA",
     "_K3_HEAD",
     "_K3_NOP_MAGIC",
     "_S49K_SEQ",
@@ -176,20 +177,24 @@ def encode_return_const(value: int) -> bytes:
     raise PatchError(f"不支持的返回值: {value}")
 
 
-def verify_anchor(data: bytes, func_start: int, verify_head: str, site_id: str, skip: int = 0) -> None:
-    """验证补丁区域之后的不变字节形状。input=数据/起点/期望字节/跳过长度; output=无;
+def verify_anchor(data: bytes, func_start: int, verify_head, site_id: str, skip: int = 0) -> None:
+    """验证补丁区域之后的不变字节形状。input=数据/起点/期望字节(单个 hex 或 hex 列表)/跳过长度; output=无;
     预期=校验补丁未触及的区域(apply 前后都稳定), 漂移时报错而非盲打。
     skip=补丁字节数: return_const 覆盖函数开头, 故从 skip 之后取锚点。
+    列表形态用于跨版本可接受的多个形状(如栈帧大小变化导致的 disp 字节差异)。
     """
-    expected = bytes.fromhex(verify_head) if verify_head else b""
-    if not expected:
+    if not verify_head:
+        return
+    candidates = verify_head if isinstance(verify_head, list) else [verify_head]
+    expected_list = [bytes.fromhex(h) for h in candidates if h]
+    if not expected_list:
         return
     pos = func_start + skip
-    actual = bytes(data[pos : pos + len(expected)])
-    if actual != expected:
+    actual = bytes(data[pos : pos + len(expected_list[0])])
+    if actual not in expected_list:
         raise PatchError(
-            f"[{site_id}] 锚点字节漂移(@+{skip}): 期望 {expected.hex()}, 实际 {actual.hex()}; "
-            f"请重新审 sites_win.json 的 verify_head"
+            f"[{site_id}] 锚点字节漂移(@+{skip}): 期望 {'|'.join(e.hex() for e in expected_list)}, "
+            f"实际 {actual.hex()}; 请重新审 sites_win.json 的 verify_head"
         )
 
 
@@ -587,20 +592,20 @@ _HOOKS = (
      "488b442468", 3, "488b442468", 0x199, ""),
     ("keepalive_ping_exhausted", "keepAlivesPing", 0x615,
      "488b9424d0000000", 2, "488b9424d0000000", 0x61D, ""),
-    ("keepalive_ping_failed2", "keepAlivesPing", 0x685,
-     "c644243700", 3, "c644243700", 0x68A, ""),
-    ("keepalive_ping_failed3", "keepAlivesPing", 0x6C5,
-     "c644243700", 3, "c644243700", 0x6CA, ""),
+    ("keepalive_ping_failed2", "keepAlivesPing", 0x691,
+     "c644243700", 3, "c644243700", 0x696, ""),
+    ("keepalive_ping_failed3", "keepAlivesPing", 0x6D7,
+     "c644243700", 3, "c644243700", 0x6DC, ""),
     ("keepalive_stop_hook", "keepAlivesStopLocked", 0x7A,
      "488b4c2440", 0, "488b4c2440", 0x7F, "rax,rbx"),
 )
 _PUSH_REG = {"rax": b"\x50", "rbx": b"\x53", "rcx": b"\x51", "rdx": b"\x52", "rsi": b"\x56", "rdi": b"\x57"}
 _POP_REG = {"rax": b"\x58", "rbx": b"\x5b", "rcx": b"\x59", "rdx": b"\x5a", "rsi": b"\x5e", "rdi": b"\x5f"}
-_BSL_HOOK_DELTA = 0x0FDF     # BuildStatusLineData: 48 89 c8 c9 c3
+_BSL_HOOK_DELTA = 0x0F36     # BuildStatusLineData: 48 89 c8 c9 c3 (v1.5.30; 两路汇合到 mov rax,rcx)
 _BSL_HOOK_STOCK = "4889c8c9c3"
 # 尾部槽位(StatusLineData+0x148)在 stock 里唯一的指针式读取点, 见 keepalive_field_consumer_nil
-_BSL_FIELD_READ_DELTA = 0x08AA
-_BSL_FIELD_READ_STOCK = "488bbf48010000"
+_BSL_FIELD_READ_DELTA = 0x08C7
+_BSL_FIELD_READ_STOCK = "488bb248010000"
 _ENV_NAME = b"AGY_CACHE_MAX_TOUCHES"
 _FIELD_NAME = b"CacheKeepalive"
 _FIELD_TAG = b'json:"cache_keepalive,omitempty"'
@@ -770,7 +775,7 @@ def _go_types_base(data: bytes, secs, funcs: dict[str, tuple[int, int]]) -> int:
 # #2/#3a: keepalive 的两处路由。形状留在代码里, 定位走"函数内唯一序列 + 自描述 magic",
 # 使 apply 前后(original / patched 两种形态)都能重新定位 -> 幂等。
 _K2_HEAD = bytes.fromhex("4885c0")              # test rax,rax            (resolver 返回的 provider)
-_K2_STOCK = bytes.fromhex("31c031c9eb5e")       # xor eax,eax; xor ecx,ecx; jmp past keepAlivePings
+_K2_STOCK = bytes.fromhex("31c031c9")            # xor eax,eax; xor ecx,ecx; 后接 jmp(rel8 或 rel32) 跳过 keepAlivePings
 _K2_MAGIC = b"K2\x01"
 _K2_STUB_LEN = 17                                # 见下方装配
 _K3_HEAD = bytes.fromhex("4084f60f85")          # test sil,sil; jne early_ret
@@ -1084,6 +1089,7 @@ _S24_DELTA = 0x180           # google_i 段内偏移(旧 FO 0xD5EF980 - 段 raw 
 
 # #3a2 / #3a3: 尾洞预算分层(上游 caves.py 同思路), 与 #46/#47 的 +0x10 分开
 _KGM_STUB_DELTA = 0x480         # 占位模型守卫 stub(.agi49h 段内偏移; v1.5.21 尾洞不足)
+_K2_STUB_DELTA = 0x600          # #2 nil-provider 直通桩(.agi49h 段内偏移; v1.5.30 Generate 尾洞不足)
 _KGM_STUB_LEN = 52
 _KSX_STUB_DELTA = 0x500         # stopLocked 未命中出口清理桩(.agi49h 段内偏移)
 _KSX_STUB_LEN = 28
