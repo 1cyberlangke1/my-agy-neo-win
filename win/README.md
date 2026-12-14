@@ -218,7 +218,7 @@ apply 时会生成 `<exe>.tplbak` 整文件备份，revert 从它恢复（字节
 | `sites_diff_win.py <stock> <patched>` | 同版本 stock/patched 只改补丁字节、周边零漂移 | 183 站点 0 漂移（追加段桩跳过上下文对比；动态站点按 patched 实际字节复核幂等） |
 | `probe_agy_win.py <stock> <patched> <dir>` | TUI 屏幕快照 diff（本地 mock Gemini + pywinpty） | 实测可见差异：`> hello` 的 `───` 横线与空输入框行消失（`render_user_prompt_no_rule_25` + sticky header 单行），`▸ Thought` 行两侧一致 |
 | `wire_agy_win.py <stock> <patched>` | `--print` 请求体 diff（本地 recorder） | 规范化后 system prompt 长度相同，差异仅运行噪音（临时目录/UUID） |
-| `probe_agy_win.py live --binary <patched>` | 原作者语义验证：SessionId / keepalive telemetry / DEC 2031 / /thinking 折叠 / 浅色代码主题 | **v1.5.30 全绿**：`ok: SessionId, keepalive(state=1,left=12), 512K, DEC 2031 (237->254 + light code), /thinking off\|on orthogonal` |
+| `probe_agy_win.py live --binary <patched>` | 原作者语义验证：SessionId / keepalive telemetry / DEC 2031 / /thinking 折叠 / 浅色代码主题 / **后台任务日志 4s+256KiB** | **v1.5.30 全绿**：`ok: SessionId, keepalive(state=1,left=12), 512K, DEC 2031 (237->254 + light code), /thinking off\|on orthogonal \| task-log 4s cap: gaps=[3.97, 3.98, 3.98, 4.09, 2.77] peak=261652B`（`--skip-task-log` 可跳过约 60s 的后台任务相） |
 | `python -m unittest discover -s win/tests` | Windows 侧自带回归（x64 编码器 / 包装器 / 状态栏 / 维护不变量 / symdis），不 import 上游 `probe_agy.py`（3.11 语法不兼容） | **23 tests OK**（2 个 skip 带理由：win 无 doctor、无 `_rehearsal_result`）；设 `AGY_STOCK_BINARY` 可点亮 symdis 的正例 |
 
 > **历史记录（已全部解决）**：v1.5.18 早期 `live` 探针曾报告 4 项缺失（keepalive telemetry /

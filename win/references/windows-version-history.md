@@ -192,9 +192,12 @@ live 全绿(与本组无关的语义未回归)。
 | **补丁版** | 6 | 3.91 / 4.02 / 4.03 / 4.02s | 首次刷新即 **261,652B ≈ 256KiB**, 之后恒定 |
 
 结论: 4s 节流与 256KiB 尾巴都在真二进制上生效, 与上游语义一致; `stock` 对照证明这不是
-"本来就 4s" 的巧合。复现姿势: 请求体里的 `tools[].functionDeclarations` 直接给出
-`run_command` 的 schema(`CommandLine`/`toolSummary`/`WaitMsBeforeAsync`/`NotificationTimeoutSeconds`),
-mock 只需回一个 `functionCall` 即可让 OneHarness 真跑命令 —— 本仓库的常驻探针没有内置该场景,
-这次是用临时脚本验的(脚本已删, 方法记在此处)。
+"本来就 4s" 的巧合。
+
+**已固化进 `live`**: `probe_agy_win.py live` 末尾接一相 `task-log 4s cap`(约 60s, 含 agy
+冷启动), 断言 = 日志刷新数 >=3、中位间隔 2.5~6s、单次 <=7s、峰值在 [200KiB, 256KiB+1KiB]。
+mock 只对第一次主请求回 `run_command` 的 `functionCall`(`WaitMsBeforeAsync=500`), 探针自己
+从工具结果里解析日志路径, 结束时删掉该探针会话目录。反例(stock 等价件)实测 FAIL:
+`gaps=[0.96,0.97,1.08,...] peak=2036000B`。需要绕过可加 `--skip-task-log`。
 
 
