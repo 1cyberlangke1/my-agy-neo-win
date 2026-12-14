@@ -981,6 +981,105 @@ def run_task_log_probe(binary: Path) -> tuple[bool, str]:
     return True, f"task-log 4s cap: gaps={gaps} peak={peak}B"
 
 
+_PASTE_PS = r"""Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$bmp = New-Object System.Drawing.Bitmap 120, 80
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.Clear([System.Drawing.Color]::CornflowerBlue)
+$g.FillEllipse([System.Drawing.Brushes]::Orange, 20, 15, 60, 50)
+$g.Dispose()
+[System.Windows.Forms.Clipboard]::SetImage($bmp)
+"""
+
+
+def run_image_paste_probe(binary: Path) -> tuple[bool, str]:
+    """剪贴板图片粘贴回归: #16 桩曾读过期栈槽 => promptChevron 渲染野指针 => nil deref 崩溃。
+
+    input=agy.exe 路径; output=(是否通过, 说明);
+    预期=TUI 走到输入框后 Ctrl+V 粘贴剪贴板图片, 进程仍存活并出现 `media attached` 行。
+    副作用: 会把剪贴板换成一张 120x80 测试图(调用方自负)。
+    为什么不能只靠站点探针: 机械层只校验字节, 栈槽是否随版本漂移只有真渲染才暴露。
+    """
+    script = Path(tempfile.mkdtemp(prefix="agy-paste-")) / "clip.ps1"
+    script.write_text(_PASTE_PS, encoding="utf-8")
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
+                        "-File", str(script)], capture_output=True, timeout=120)
+    finally:
+        shutil.rmtree(script.parent, ignore_errors=True)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Gemini)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    root = Path(tempfile.mkdtemp(prefix="agy-paste-run-"))
+    workspace = root / "work"
+    workspace.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AGY_", "GEMINI_", "GOOGLE_"))}
+    env.update(
+        GEMINI_API_KEY="probe", GOOGLE_GEMINI_BASE_URL=f"http://127.0.0.1:{server.server_port}",
+        AGY_CLI_DISABLE_AUTO_UPDATE="true", AGY_CLI_AUTO_COMPACT_OVERRIDE="512K",
+        TERM="xterm-256color", COLORTERM="truecolor",
+    )
+    settings = {"modelProvider": "", "model": "gemini-4-hydrogen-high", "verbosity": "high",
+                "showThinking": False, "showTips": False}
+    argv = [str(binary), f"--app_data_dir={_state_subdir(root / 'state')}", "--settings", json.dumps(settings)]
+    proc, q, raw, stop = _spawn_pty(argv, workspace, env)
+    screen = Screen()
+
+    def pump(seconds: float) -> None:
+        deadline = time.time() + seconds
+        while True:
+            remain = deadline - time.time()
+            if remain <= 0:
+                return
+            try:
+                chunk = q.get(timeout=remain)
+            except queue.Empty:
+                return
+            if chunk is None or chunk.startswith("<READ_ERROR:"):
+                return
+            if "\x1b]11;?" in chunk:
+                if not _write_or_close(proc, "\x1b]11;rgb:0000/0000/0000\x1b\\"):
+                    return
+            if "\x1b[c" in chunk or "\x1b[0c" in chunk:
+                if not _write_or_close(proc, "\x1b[?62;22c"):
+                    return
+            if "\x1b[6n" in chunk:
+                if not _write_or_close(proc, f"\x1b[{screen.row + 1};{min(screen.col, COLS - 1) + 1}R"):
+                    return
+            screen.feed(chunk)
+
+    alive = False
+    try:
+        pump(6)
+        for _n, keys, wait in ONBOARDING:
+            if not _write_or_close(proc, keys):
+                break
+            pump(wait)
+        pump(2)
+        _write_or_close(proc, "\x16")          # Ctrl+V = 粘贴剪贴板图片
+        pump(10)
+    finally:
+        try:
+            alive = proc.isalive()
+        except Exception:
+            alive = False
+        text = raw.decode("utf-8", "replace")
+        stop.set()
+        try:
+            proc.terminate(force=True)
+        except (OSError, EOFError):
+            pass
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(root, ignore_errors=True)
+
+    if not alive or "panic" in text.lower():
+        return False, f"image paste: crashed (alive={alive}, panic={'panic' in text.lower()})"
+    if "media attached" not in text:
+        return False, "image paste: TUI alive but no 'media attached' line (clipboard/keybinding?)"
+    return True, "image paste: TUI alive, media attached rendered"
+
+
 def rehearse(stock: Path | None, old: Path | None, workdir: Path | None, no_tui: bool) -> int:
     """Rehearse an upgrade on copies and report, step by step, whether the patch still holds."""
     report: list[tuple[str, str, str]] = []
@@ -1126,6 +1225,9 @@ def main() -> int:
                       help="idle 290s after turn 1 so the keepalive ping actually fires; assert it reached the gateway (~7 min)")
     live.add_argument("--skip-task-log", action="store_true",
                       help="skip the background-task-log phase (needs a real tool execution, ~60s)")
+    live.add_argument("--image-paste", action="store_true",
+                      help="also paste a clipboard image into the TUI (regression for the #16 stack-slot drift; "
+                           "REPLACES your clipboard with a test bitmap)")
     reh = sub.add_parser("rehearse", help="rehearse an upgrade on copies: fetch, resolve, patch, probe")
     reh.add_argument("--stock", type=Path, help="a clean binary of the new release (default: fetch it if one is newer)")
     reh.add_argument("--old", type=Path, help="the clean binary to compare with (default: the installed version's .orig)")
@@ -1144,6 +1246,10 @@ def main() -> int:
             ok2, detail2 = run_task_log_probe(args.binary)
             ok = ok and ok2
             detail += " | " + detail2
+        if args.image_paste:
+            ok3, detail3 = run_image_paste_probe(args.binary)
+            ok = ok and ok3
+            detail += " | " + detail3
         print(("ok: " if ok else "FAIL: ") + detail)
         return 0 if ok else 1
     if args.command == "rehearse":

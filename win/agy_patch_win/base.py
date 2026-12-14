@@ -1054,13 +1054,29 @@ def _section_slot_fo(data: bytes, name: str, delta: int) -> int:
 
 _S16_STUB_DELTA = 0x38F        # malloc_h 段内偏移(旧 FO 0xD5EFD8F - 段 raw 0xD5EFA00)
 _S16_STUB_FO = 0xD5EFD8F        # v1.5.18 兼容常量; 新版请用 _section_slot_fo(data,"malloc_h",_S16_STUB_DELTA)
-_S16_LEA = bytes.fromhex("488d8424e0150100")    # lea rax,[rsp+0x115e0](渲染串头, 8B)
+_S16_LEA = bytes.fromhex("488d8424e0150100")    # v1.5.18 形态; 新版按指令现读位移
 _S16_STUB = (
     bytes.fromhex("48834c240820")       # or qword [rsp+8],0x20     props |= faint
     + bytes.fromhex("48834c244020")     # or qword [rsp+0x40],0x20  attrs |= faint
-    + bytes.fromhex("488d8424e8150100") # lea rax,[rsp+0x115e8](call 占 8B, 原串头 +8)
+    + bytes.fromhex("488d8424e8150100") # v1.5.18 串头位移; 新版由 _s16_stub() 现算
     + b"\xc3"                            # ret
 )
+
+
+def _s16_stub(args_disp: int) -> bytes:
+    """#16 桩: props/attrs 置 Faint 位后返回原串头, 位移按当前版本现算。
+
+    input=args_disp(串头地址相对 call 之后的 rsp 位移 = stock lea 的 disp + 8);
+    output=21B 机器码; 预期=渲染结果与 stock 相同, 只多 Faint 属性位。
+    为什么必须现算: v1.5.18 是 [rsp+0x115e0], v1.5.30 变成 [rsp+0x11880];
+    写死旧值会让桩返回野指针(粘图片时 promptChevron 走该分支 => nil deref 崩溃)。
+    """
+    return (
+        bytes.fromhex("48834c240820")
+        + bytes.fromhex("48834c244020")
+        + b"\x48\x8d\x84\x24" + int(args_disp).to_bytes(4, "little", signed=True)
+        + b"\xc3"
+    )
 
 
 

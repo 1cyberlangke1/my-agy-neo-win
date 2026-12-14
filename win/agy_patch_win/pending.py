@@ -561,7 +561,18 @@ def _resolve_site49h(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tup
 
     blk = _X64Block(leaf_rva)
     blk.lea(1, rgba_type_va - IB)                    # rcx = color.RGBA 类型描述符
-    blk.raw(b"\x4c\x8b\x84\x24\xe8\x11\x00\x00")     # mov r8,[rsp+0x11e8] (now ms)
+    # "now ms" = runningLightAt 的第 3 个参数(rcx), 序言溢出到帧里; 位移随版本变
+    # (v1.5.30=0x1068, 旧版 0x11e8), 写死会读到野值 => 呼吸色乱跳/溢出色板。
+    ms_disp = None
+    for _k in range(la_lo, min(la_hi, la_lo + 0x80)):
+        if data[_k:_k + 4] == b"\x48\x89\x8c\x24":
+            _d = struct.unpack_from("<i", data, _k + 4)[0]
+            if 0x400 < _d < 0x40000:
+                ms_disp = _d
+                break
+    if ms_disp is None:
+        raise PatchError("[site49h] 序言里找不到 rcx(now ms)的溢出槽")
+    blk.raw(b"\x4c\x8b\x84\x24" + struct.pack("<i", ms_disp))   # mov r8,[rsp+ms_disp] (now ms)
     blk.raw(b"\x48\x8b\x45\x00")                     # mov rax,[rbp]
     blk.raw(b"\x48\x8b\x00\x48\x8b\x00")             # mov rax,[rax] ×2
     blk.raw(b"\x48\x8b\x40\x10")                     # mov rax,[rax+0x10] -> pendingLineView 的 m
@@ -601,10 +612,11 @@ def _resolve_site49h(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tup
 
     redirect = (b"\xe9" + struct.pack("<i", leaf_rva - (rva(block_fo) + 5))
                 + b"\x90" * (len(stock) - 5))
-    # 已补丁形态: 叶子里可能还留着上一轮的常量 -> 直接回放现有字节, 保证幂等
-    already = not hits
-    leaf_bytes = bytes(data[raw_off:raw_off + len(payload)]) if already else bytes(payload)
-    redirect_bytes = bytes(data[block_fo:block_fo + len(redirect)]) if already else redirect
+    # 一律按当前二进制重算: 叶子里的常量(now-ms 槽/epoch/rgba 表)属"可重算数据",
+    # 回放旧字节会把上一版的过期常量固化住(#49h 曾因此继续读 0x11e8)。
+    # 重算是确定性的 => 二次 apply 仍逐字节相同(幂等)。
+    leaf_bytes = bytes(payload)
+    redirect_bytes = redirect
     return hdr_sites + [
         ({"id": "site49h_stage_color_leaf", "domain": "palette-typography",
           "note": "叶子: 回合已走秒数 -> stage -> &rgba[stage](color.RGBA 类型, 蓝->紫->玫瑰)"},

@@ -201,3 +201,34 @@ mock 只对第一次主请求回 `run_command` 的 `functionCall`(`WaitMsBeforeA
 `gaps=[0.96,0.97,1.08,...] peak=2036000B`。需要绕过可加 `--skip-task-log`。
 
 
+
+
+## 桩里的"调用方栈槽"必须现算，不能跨版本冻结 (2026-12-14)
+
+**现象**：粘贴剪贴板图片时 TUI 直接 panic(untime error: invalid memory address or nil
+pointer dereference)，栈是 PromptModel.promptChevron -> lipgloss.Style.Render ->
+maybeConvertTabs -> strings.Replace -> strings.Count。日志
+~/.gemini/antigravity-cli/log/cli-*.log 里紧邻 Clipboard image read (Windows PNG format): 31 KB。
+
+**根因**：#16 的桩把"返回渲染串头"的栈位移写死成 v1.5.18 的 `[rsp+0x115e8]`。
+用 HTTP Range 从官方 1.5.30 取回 promptChevron 的 stock 代码(672B)后确认，三条分支实际都是
+`lea rax,[rsp+0x11880]` —— 桩返回的指针低了 0x298B，平日读到垃圾但不崩，粘图走另一条
+分支渲染时就变成野指针。
+
+**同类排查**(审计 9 个"桩内引用 [rsp+disp]"的站点)：
+
+| 站点 | 旧常量 | 现算方式 | 证据 |
+| :--- | :--- | :--- | :--- |
+| #16 输入框箭头 Faint |  x115e8 | 读三条 lea 的实际 disp(+8) | 已补丁形态从 mov qword [rsp+len],1 反推 |
+| #24 用户提示整宽背景 |  x116b8 | 序言 mov [rsp+disp],rcx 现读 | stock lea rdx,[rcx-2]; cmp rdx,0x3c; cmovg 证明 rcx=终端宽度 |
+| #49h 呼吸色 now-ms |  x11e8 | 序言 mov [rsp+disp],rcx 现读 | 调用者 RunningLight 用 mul/shr/add 拼出 rcx=now ms |
+
+#58(#b8)、#17(args+0xD0→args+0x20)、#14(spill 现读)、#15、#50、
+#2(keepalive gateway models) 经同一脚本核对与当前帧布局自洽，未改。
+
+**顺带修掉的幂等陷阱**：#49h 在"已补丁"形态下原本回放旧字节，导致新常量永远写不进去；
+改成每次按当前二进制重算叶子(确定性 => 二次 apply 仍逐字节相同)。
+
+**验证**：--probe 183/183；二次 apply 无写入(SHA 不变)；粘图 live=True panic=False
+且渲染出 `📎 1 media attached (clipboard, 1.1 MB, image/png)`；live 全绿；新增
+`probe_agy_win.py live --image-paste` 作为常驻回归(会覆盖剪贴板，默认关闭)。

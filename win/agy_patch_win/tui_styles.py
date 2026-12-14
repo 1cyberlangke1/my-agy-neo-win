@@ -30,6 +30,7 @@ from .base import (
     _S16_STUB,
     _S16_STUB_DELTA,
     _S16_STUB_FO,
+    _s16_stub,
     _section_slot_fo,
     _S22_CHEVRON,
     _S22_MARKER,
@@ -838,6 +839,28 @@ def _resolve_site22(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
           "note": "#22 render.renderUserPrompt -> 首行前缀从不可见标记 U+206B 换成暗淡 `ESC[2m> ESC[22m`(上游 adr chevron; nop; mov x2,#0xb 的 x64 等价)"},
          lea_fo, patched),
     ]
+def _s16_args_disp(data: bytes, call_fo: int, f0: int) -> int:
+    """从已补丁的调用点反推「串头」栈位移。
+
+    input=PE 字节, 调用点 fo, 函数起点 fo;
+    output=桩应返回的位移(相对 call 之后的 rsp, 等于 stock lea 的 disp + 8);
+    预期=每个分支前面都有 `mov qword [rsp+disp],1`(把长度 1 写进串长度槽),
+          该槽 = 串头 + 8, 故它自身就是桩需要的位移; 找不到则报错(不猜)。
+    为什么需要: lea 的 disp 已被 call 覆盖, 只能从没被动过的长度槽反推(v1.5.30 = 0x11888)。
+    """
+    lo = max(f0, call_fo - 0x80)
+    pos = call_fo
+    while pos > lo:
+        k = data.rfind(b"\x48\xc7\x84\x24", lo, pos)
+        if k < 0:
+            break
+        disp, imm = struct.unpack_from("<iI", data, k + 4)
+        if imm == 1 and 0 < disp < 0x20000:
+            return disp
+        pos = k
+    raise PatchError(f"#16 @{hex(call_fo)} 前找不到串长度槽, 无法反推栈位移")
+
+
 def _resolve_site16(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
     """#16: 输入框 `>` chevron 用原生 Faint(\\x1b[2m> \\x1b[22m)。
 
@@ -864,12 +887,13 @@ def _resolve_site16(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
         raise PatchError("#16 stub 位置不在任何段内")
 
     # 三个分支各一条 `lea rax,[rsp+disp32]`(8B); 栈偏移随版本变, 按指令形态扫而不是写死字节。
-    # 已补丁形态是 call(5B)+3×90, 目标固定为 stub。
-    call_sites: list[int] = []
+    # 已补丁形态是 call(5B)+3×nop, 目标固定为 stub。
+    # 桩里的串头位移必须与当前版本一致: v1.5.18=0x115e0, v1.5.30=0x11880, 写死会返回野指针。
+    sites: list[tuple[int, int]] = []          # (站点 fo, 桩应返回的位移[相对 call 之后的 rsp])
     k = f0
     while k < f1 - 8:
         if data[k : k + 4] == b"\x48\x8d\x84\x24":
-            call_sites.append(k)
+            sites.append((k, struct.unpack_from("<i", data, k + 4)[0] + 8))
             k += 8
         else:
             k += 1
@@ -881,29 +905,34 @@ def _resolve_site16(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
         rel = struct.unpack_from("<i", data, k + 1)[0]
         tgt_rva = pe_backend.file_off_to_rva(secs, k) + 5 + rel
         if tgt_rva == stub_rva:
-            call_sites.append(k)
+            # 已补丁形态: lea 的位移已被 call 覆盖, 从「串长度槽」`mov qword [rsp+len],1` 反推。
+            sites.append((k, _s16_args_disp(data, k, f0)))
         pos = k + 1
-    if len(call_sites) != 3:
-        raise PatchError(f"#16 lea 命中 {len(call_sites)} 处(期望3): {[hex(h) for h in call_sites]}")
+    if len(sites) != 3:
+        raise PatchError(f"#16 lea 命中 {len(sites)} 处(期望3): {[hex(h) for h, _ in sites]}")
+    disps = {d for _, d in sites}
+    if len(disps) != 1:
+        raise PatchError(f"#16 三条分支串头位移不一致 {sorted(map(hex, disps))}, 需分桩")
+    stub = _s16_stub(disps.pop())
     patched = {}
-    for k in call_sites:
+    for k, _disp in sites:
         call_rva = pe_backend.file_off_to_rva(secs, k)
         rel = stub_rva - (call_rva + 5)
         patched[k] = b"\xe8" + struct.pack("<i", rel) + b"\x90" * 3
 
-    cur_stub = bytes(data[stub_fo : stub_fo + len(_S16_STUB)])
-    if cur_stub not in (_S16_STUB, b"\xcc" * len(_S16_STUB)):
+    cur_stub = bytes(data[stub_fo : stub_fo + len(stub)])
+    if cur_stub not in (stub, _S16_STUB, b"\xcc" * len(stub)):
         raise PatchError(f"#16 stub 位置被占用@{hex(stub_fo)}: {cur_stub.hex()}")
 
     return [
         ({"id": "prompt_chevron_faint_stub_16", "domain": "tui-styles",
           "note": "#16 PromptChevron Faint 桩: props/attrs |= 0x20 + 取串头(21B, malloc_h 空洞)"},
-         stub_fo, _S16_STUB),
+         stub_fo, stub),
     ] + [
         ({"id": f"prompt_chevron_faint_call16_{i + 1}", "domain": "tui-styles",
           "note": "#16 promptChevron 渲染分支: lea 串头 -> call stub(接收者加 Faint)"},
          k, patched[k])
-        for i, k in enumerate(call_sites)
+        for i, k in enumerate(k for k, _ in sites)
     ]
 def _resolve_site14(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
     """#14: 选中行用原生 Reverse 替代硬编码 BG(4)+FG(15)。
@@ -1089,6 +1118,21 @@ def _resolve_site24(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
         raise PatchError("#24 缺少符号 renderUserPrompt")
     f0, f1 = funcs["renderUserPrompt"]
 
+    # 终端宽度是入口 rcx, 序言把它溢出到帧里; 位移随版本变(v1.5.18=0x116b8, v1.5.30=0x11958),
+    # 写死会让整宽背景条的 width 取到垃圾。这里从 `mov qword [rsp+disp], rcx` 现读。
+    width_hits, pos = [], f0
+    while pos < min(f1, f0 + 0x100):
+        k = data.find(b"\x48\x89\x8c\x24", pos, min(f1, f0 + 0x100))
+        if k < 0:
+            break
+        d = struct.unpack_from("<i", data, k + 4)[0]
+        if 0x1000 < d < 0x40000:
+            width_hits.append(d)
+        pos = k + 1
+    if not width_hits:
+        raise PatchError("#24 序言里找不到 rcx(终端宽度)的溢出槽")
+    width_disp = width_hits[0]
+
     stock = bytes.fromhex("488d842448030000")      # lea rax,[rsp+0x348]
     hits, pos = [], f0
     while pos < f1:
@@ -1126,7 +1170,7 @@ def _resolve_site24(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
     cave_rva = pe_backend.file_off_to_rva(secs, cave_fo)
     blk = _X64Block(cave_rva)
     blk.raw(bytes.fromhex("48c7042400280000"))     # mov qword [rsp], 0x2800 (props: 整宽背景)
-    blk.raw(bytes.fromhex("488b8424b8160100"))     # mov rax, [rsp+0x116b8] (终端宽度)
+    blk.raw(b"\x48\x8b\x84\x24" + struct.pack("<i", width_disp))   # mov rax,[rsp+width_disp] (终端宽度)
     blk.raw(bytes.fromhex("4889842478000000"))     # mov [rsp+0x78], rax      (width)
     blk.raw(bytes.fromhex("488d842448030000"))     # lea rax, [rsp+0x348]    (复现)
     blk.jmp(site_rva + 8)                          # 回到 mov ebx,1

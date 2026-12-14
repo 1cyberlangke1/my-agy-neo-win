@@ -82,6 +82,7 @@ $env:AGY_PROBE_DUMP=<dir>; python -u -X utf8 win\probe_agy_win.py live --binary 
 | 机械层 | `--probe` / `sites_diff_win.py` / 沙箱 | 字节正确、幂等、revert 完全还原 |
 | 可运行层 | 补丁后 `agy.exe --version` | 退出码 0、不崩 |
 | 语义层 | `probe_agy_win.py live` + TUI/raw 比对 | 功能真实生效（本地 mock gateway，无外呼）；`live` 现含 `task-log 4s cap` 相，用 `functionCall` 真跑后台命令验 4s/256KiB |
+| 界面回归 | `probe_agy_win.py live --image-paste` | 真粘一张剪贴板图片进 TUI；专抓「桩里冻结的调用方栈槽」这类只在特定渲染分支才炸的漂移（#16 曾因此 nil deref） |
 
 ## 7. 版本历史
 
