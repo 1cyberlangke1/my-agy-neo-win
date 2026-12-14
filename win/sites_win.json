@@ -732,6 +732,16 @@
    "strategy": "statusline_refresh",
    "domain": "statusline-refresh",
    "note": "上游 v1.5.26+ Site#15: userInputLoop 的 500ms ticker case handler 里做 15s 空闲状态栏刷新。用 .agi49h 追加段放桩(绘图)。x64 没有孪生 handler, 故 handler 首 8B(cmp byte[rsp+A],0)换成 jmp, 桩里 runner 非空且 time.Since(lastRun)>=15s -> triggerStatusLineUpdate(manager), 然后回放首指令并跳回 handler+8"
+  },
+  {
+   "id": "telemetry_clearcut_off",
+   "symbol": "clearcut.(*Client).Log",
+   "strategy": "return_const",
+   "value": 0,
+   "verify_after": "d84d3b6610",
+   "verify_after_off": 4,
+   "domain": "telemetry",
+   "note": "关闭 play.googleapis.com/log(Clearcut) 遥测: clearcut.(*Client).Log 是唯一上行入口(5 个调用方全是遥测: LogEvent/LogWithEventCode/metalogger.flush/cel.LogError/telemetryclient.clearcutLogger.Log), 入口改 xor eax,eax;ret => 事件永不进缓冲, 不压缩/不批量/不重试全部归零。stock 首 4B=lea r12,[rsp-0x28](4c8d6424d8), 锚点取其后 cmp r12,[r14+0x10]"
   }
  ]
 }

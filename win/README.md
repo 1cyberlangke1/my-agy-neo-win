@@ -9,7 +9,7 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 
 | 组件 | Windows 方案 | 状态 |
 | :--- | :--- | :--- |
-| 二进制补丁器 | `patch_agy_win.py`（shim）+ `agy_patch_win/` 包 + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ **适配 agy v1.5.30，183 站点全绿**，`--probe/--apply/--revert` 四层验证通过（详见 `references/windows-version-history.md`） |
+| 二进制补丁器 | `patch_agy_win.py`（shim）+ `agy_patch_win/` 包 + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ **适配 agy v1.5.30，184 站点全绿**，`--probe/--apply/--revert` 四层验证通过（详见 `references/windows-version-history.md`） |
 | 运行时脚本 `title.sh` / `statusline.sh` | `title.sh` 原版原样运行；`statusline_win.sh` = 原版副本 + 4 处本机适配（PATH git / tail / 注册表明暗 / max effort 档）——上游 `statusline.sh` 零改动 | ✅ 实测运行（含 `max` 档渲染 `Ne-max`） |
 | 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要；`hub-wrapper_win.sh` = 上游 v1.5.30 整份 + 2 处本机适配（`agy-bin` 不可执行时回退 `%LOCALAPPDATA%\agy\bin\agy.exe`、删 macOS Keychain 块）——上游同步到 999468f/0f78ecf/9f6b6ce/c5baf66 的网关重写（仅内联 `--settings` 触发网关、jq 改写、内联模型名注入、config.json 模型目录） | ✅ 回归 5/5（`win/tests/test_upgrade.py`） |
 | MCP `consult_gemini` | TCP loopback 适配（`consult_gemini/_compat.py`） | ✅ 已适配 |
@@ -17,6 +17,7 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 | 多模态 skills / audio hook | `win/skills/{audio-inspect,visual-inspect}/`（Windows 适配副本）+ `win/hooks/`（audio-read-guard，走 MSYS2 zsh+python3），apply 默认安装路径时自动同步到 `~/.gemini/config/` | ✅ 实测同步 + hook allow/deny（详见 `references/windows-multimodal.md`） |
 | MCP 截图参考 | `win/mcp_config.example.json`（chrome-devtools WebP 参数参考；本机实际用 playwright，不自动装） | ✅ 参考 |
 | 内容审查防撤回 | `win/blocked_keep.py`（按符号定位 + 改 finishReason 跳转表 + 补 ⚠ 门控，不写 cave）+ `win/verify_blocked_keep_win.py`（本地 mock 网关全形态验证） | ✅ **v1.5.30 实测 43/43**：PROHIBITED_CONTENT / SAFETY / BLOCKLIST / SPII / RECITATION 全 1 次请求、正文保留、status=DONE、恰好 1 条 ⚠（不进上下文）（详见 `references/windows-blocked-keep.md`） |
+| 遥测关断 | `sites_win.json` 站点 `telemetry_clearcut_off`（`clearcut.(*Client).Log` 入口改 `xor eax,eax; ret`） | ✅ 切断 `play.googleapis.com/log`（Clearcut）唯一上行入口：5 个调用方全是遥测路径，事件永不进缓冲，批量/压缩/重试全部归零（详见 `references/windows-monitoring-teardown.md` §9） |
 
 按语义分篇的站点文档见 `references/`：补丁引擎总览、palette 与排版、CoT 渲染、
 待办行、keepalive 遥测、运行时脚本与 hub、模板覆盖、审查与遥测逆向、版本历史与升级闭环、
@@ -214,8 +215,8 @@ apply 时会生成 `<exe>.tplbak` 整文件备份，revert 从它恢复（字节
 
 | 工具 | 验证什么 | 实测结果 |
 | :--- | :--- | :--- |
-| `patch_agy_win.py --probe` | 站点锚点唯一、字节匹配、形状指纹、幂等 | **183/183**（v1.5.30 + 上游 `6ecc8f3`） |
-| `sites_diff_win.py <stock> <patched>` | 同版本 stock/patched 只改补丁字节、周边零漂移 | 183 站点 0 漂移（追加段桩跳过上下文对比；动态站点按 patched 实际字节复核幂等） |
+| `patch_agy_win.py --probe` | 站点锚点唯一、字节匹配、形状指纹、幂等 | **184/184**（v1.5.30 + 上游 `6ecc8f3`） |
+| `sites_diff_win.py <stock> <patched>` | 同版本 stock/patched 只改补丁字节、周边零漂移 | 184 站点 0 漂移（追加段桩跳过上下文对比；动态站点按 patched 实际字节复核幂等） |
 | `probe_agy_win.py <stock> <patched> <dir>` | TUI 屏幕快照 diff（本地 mock Gemini + pywinpty） | 实测可见差异：`> hello` 的 `───` 横线与空输入框行消失（`render_user_prompt_no_rule_25` + sticky header 单行），`▸ Thought` 行两侧一致 |
 | `wire_agy_win.py <stock> <patched>` | `--print` 请求体 diff（本地 recorder） | 规范化后 system prompt 长度相同，差异仅运行噪音（临时目录/UUID） |
 | `probe_agy_win.py live --binary <patched>` | 原作者语义验证：SessionId / keepalive telemetry / DEC 2031 / thinking 折叠 / 浅色代码主题 / **后台任务日志 4s+256KiB** / **粘图不崩** / **被拦回合的前端表现** | **v1.5.30 全绿**：`ok: SessionId, keepalive(state=1,left=12), 512K, DEC 2031 (237->254 + light code), /thinking off\|on orthogonal \| task-log 4s cap: gaps=[3.98, 3.97, 3.97, 3.98, 3.01] peak=261652B \| blocked-tui: finish: body=True warn=True req=1->2 closed=False \| http400: body=False warn=True req=1->2 closed=False`；`--skip-task-log` 跳过约 60s 的后台任务相，`--image-paste` 追加剪贴板粘图回归（**会覆盖你的剪贴板**，故默认关闭），`--blocked-tui` 追加“被拦回合”TUI 相（正文保留 + ⚠ 显示 + 不重试 + 会话存活，约 45s） |

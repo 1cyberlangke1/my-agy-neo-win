@@ -113,8 +113,41 @@ config.CommandAssessorEnabled  fo 0x18ccee0   flag "enable-command-assessor" && 
 - Go 字符串引用两种形态：`{ptr,len}` 8+8 字节 header（.rdata 常量池）或 `lea rip` 直接引用 + len 立即数；两种都要扫。
 - 函数名批量解析：`allsyms.py "关键字"` + `symlookup.py addr:0x..`。
 
+## 9. 遥测硬关站点（v1.5.30 新增）
+
+**为什么要做**：`/config` 的 Enable Telemetry 是**账号级**设置（不落 `settings.json`），关掉之后日志里仍有 POST；
+`--disable-telemetry` 在 v1.5.30 只存在于 `agy acp` 子命令，TUI 直接报
+`flags provided but not defined: -disable-telemetry`（`--version` 会先打印再退出，别拿它当"参数可用"的证据）。
+
+**流量是怎么炸的**：失败重试会把**整个批次重新上传**。12-13 14:05:08–14:08:40 的日志是每 5 秒一条 EOF，连续 30+ 次；
+上游同款报告：`#1537` 3 小时 16 GB、论坛 `language_server.exe` 一天 18.28 GB 全在 `play.googleapis.com/log`、
+linux.do 24 小时 22.3 GB。
+
+**定位**（v1.5.30，PE32+ x64）：
+
+| 事实 | 值 |
+| :--- | :--- |
+| 唯一上行入口 | `clearcut.(*Client).Log` @ fo `0x3d4c8c0`（`google3/wireless/android/play/playlog/go/clearcut`） |
+| 字符串 `https://play.googleapis.com/log` 的 `lea` 引用 | `cel.(*Client).newClearcutClient`、`telemetryclient.isClearcutTarget`、`telemetryclient.NewAntigravityClient`、`language_server.(*Server).handleUpstreamClearcutForwarding` |
+| `Log` 的 5 个调用方 | `LogEvent` / `LogWithEventCode` / `(*metalogger).flush` / `cel.(*Client).LogError` / `telemetryclient.(*clearcutLogger).Log` —— 全是遥测路径 |
+| `g3syslog.(*G3Syslog).Error` | 只调 `base/go/log.ErrorDepth`，不联网 |
+
+**补丁**：入口 stock `4c 8d 64 24 d8`（`lea r12,[rsp-0x28]`）→ `31 c0 90 c3`（`xor eax,eax; nop; ret`）。
+两个直接调用方在 `call` 之后立刻 `leave; ret`，`Log` 无返回值 ⇒ 入口直接返回安全。
+事件不再进缓冲 ⇒ 批量、压缩、重试全部归零；账户开关和代理规则都不再是必需品。
+
+站点：`sites_win.json` 的 `telemetry_clearcut_off`（`return_const`，锚点 `d8 4d 3b 66 10` @ +4）。
+
+**验证**：`--probe` 184/184；二次 `--apply` 0 写入（SHA 不变）；`--revert`（从 `.win.orig`）→ `--apply`
+往返 SHA 一致 `4F0A2F78…`；TUI 两轮会话正常收发并干净退出。
+
+**局限**：账号已关闭 Enable Telemetry 时，40 秒窗口内观察不到 POST（只看到 `mcp.context7.com` /
+`www.gstatic.com` / `registry.npmmirror.com`），所以"拦截生效"的证据是代码级（唯一上行入口被替换为 `ret`），
+不是抓包级。
+
 ## 版本历史
 
 | 版本 | 内容 |
 | :--- | :--- |
 | v1.5.18 | 本篇逆向定性。无新增补丁站点——`isMonitorEnabled_false`（本项目首个站点）已覆盖全部客户端审查面 |
+| v1.5.30 | 新增 `telemetry_clearcut_off` 站点：`clearcut.(*Client).Log` 入口改 `xor eax,eax; ret`，切断 `play.googleapis.com/log` 唯一上行入口（详见 §9） |

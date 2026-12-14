@@ -61,6 +61,8 @@ def resolve_sites(data: bytes, check_shapes: bool = True) -> list[tuple[dict, in
                 "prehooks.newWorkEfficientlyReminderHook.func1",
                 "cortex.(*CascadeManager).populatePlatformModels",
                 "modelutils.SubagentModelsFromAvailableModels",
+                # 遥测关断: Clearcut 上行的唯一入口(play.googleapis.com/log)。
+                "clearcut.(*Client).Log",
             },
         )
     )
