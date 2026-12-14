@@ -12,6 +12,7 @@ from .cortex import (
     _resolve_monitor_sites,
     _resolve_prompt_template_sites,
     _resolve_subagent_model_sites,
+    _resolve_task_log_io_sites,
     _resolve_work_efficiently_sites,
 )
 from .keepalive import _resolve_keepalive_sites
@@ -74,6 +75,13 @@ GROUP_SPECS: tuple[GroupSpec, ...] = (
         any_of=(),
         needs=None,
         resolve=lambda data, funcs, out, ver, strict: _resolve_auto_resume_sites(data, funcs),
+    ),
+    GroupSpec(
+        name="task-log-io",
+        required=("waitInBackground", "waitInBackgroundFlush", "timeNewTicker", "toValidUTF8", "truncateTaskLogOutput"),
+        any_of=(),
+        needs=None,
+        resolve=lambda data, funcs, out, ver, strict: _resolve_task_log_io_sites(data, funcs),
     ),
     GroupSpec(
         name="palette-typography",
@@ -296,6 +304,7 @@ def resolve_patch_sites(data: bytes | bytearray, version: str, strict: bool = Fa
         *out["context-window"],
         *out["auto-update"],
         *out["auto-resume"],
+        *out["task-log-io"],
         *cot_step_sites,
         *pal_pre,
         out["statusline-refresh"],

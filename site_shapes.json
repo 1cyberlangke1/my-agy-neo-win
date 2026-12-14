@@ -5,6 +5,9 @@
  "TrajectoryChatConverter.getMaxTokensForStep -> disable 64K USER_INPUT clamp": [
   "6e33c558093fb377"
  ],
+ "__text Go-end fill -> truncateTaskLogOutput(cur, 256 KiB) trampoline for waitInBackground.func1": [
+  "ca08ea5bca49cc18"
+ ],
  "agent_monitoring.isMonitorEnabled -> false (disable embedded and Mendel pre-tool monitors)": [
   "158c93c1f94e4f79"
  ],
@@ -647,6 +650,12 @@
   "084fd15277ddc00b",
   "9b9589c68a088d38",
   "59870463e3950cb6"
+ ],
+ "tools.(*runningCommand).waitInBackground -> poll background task log every 4s instead of 1s": [
+  "bc3e3cf87b746fe2"
+ ],
+ "tools.(*runningCommand).waitInBackground.func1 -> cap progress log via truncateTaskLogOutput (256 KiB tail)": [
+  "c9ecc984c52e940d"
  ],
  "types.init -> terminal palette[+0x020] (Spinner & TUI Selector) nil (Primary Fg)": [
   "8b4cd2851f0fad67",
