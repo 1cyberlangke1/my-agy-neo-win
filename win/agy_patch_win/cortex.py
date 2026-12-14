@@ -18,6 +18,7 @@ for _p in (str(_WIN), str(_REPO)):
 from .base import (
     PatchError,
     _X64Block,
+    _ensure_leaf_section,
     _find_exec_cave,
 )
 def _resolve_site7b(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
@@ -359,3 +360,144 @@ def _resolve_auto_resume(data: bytes, funcs: dict[str, tuple[int, int]]) -> list
     return [({"id": "auto_resume_disable", "domain": "auto-resume",
               "note": "auto-resume(上游 54aa7c9) InterruptedConversationIDs -> 返回 nil slice, 禁用跨进程重启自动恢复"},
              f0, patched)]
+
+
+# ───────────── 上游 6ecc8f3 新增语义域: task-log-io ─────────────
+#
+# 语义: 后台 shell 任务的进度日志原本每 1s 把累计输出整份重写成
+# `steps/<n>/...` (长时间跑 => 二次方写放量), 改成 4s 一次并只保留 256KiB 尾巴。
+# macOS 做法: ticker 立即数 1s->4s; waitInBackground.func1 里对
+# ToValidUTF8StringWithReplacement 的 call 改成跳 8B 蹦床(or cbnz 到 256KiB + b
+# truncateTaskLogOutput), 蹦床落在 [moduledata.maxpc, etext) 的非 pclntab 可执行填充。
+# x64 等价: 同样的两处语义, 蹦床放 .agi49h 追加段(同样不在 pclntab 内, 异步抢占会跳过;
+# 本项目 15+ 个桩已验证该模式), 内容 `mov ecx,0x40000` + `jmp truncateTaskLogOutput`。
+
+_TL_POLL_STOCK_NS = 0x3B9ACA00      # 1s (stock ticker 立即数)
+_TL_POLL_PATCHED_NS = 0xEE6B2800    # 4s (上游 patched 立即数, 32 位内)
+_TL_MAX_BYTES = 0x40000             # 256 KiB, 与 handlers.runTaskListeners.func7 同值
+_TL_STUB_DELTA = 0x700              # .agi49h 段内偏移(#15 桩止于 ~0x6BE, 0x700 起空闲)
+_TL_MAGIC = b"TLI\x01"
+
+
+def _resolve_task_log_io(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
+    """task-log-io(上游 6ecc8f3): 后台任务进度日志 4s 轮询 + 256KiB 尾巴。
+
+    input=PE 字节 + 符号表;
+    output=[(ticker 站点, fo, 5B), (调用点站点, fo, 5B), (蹦床站点, fo, 14B)];
+    预期=stock/已补丁两种形态都定位且幂等, 结构不符(符号/立即数/ABI/填充)直接报错。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    IB = 0x140000000
+    for sym in ("waitInBackground", "waitInBackgroundFlush", "timeNewTicker",
+                "toValidUTF8", "truncateTaskLogOutput"):
+        if sym not in funcs:
+            raise PatchError(f"[#task-log-io] 缺少符号 {sym}")
+
+    w0, w1 = funcs["waitInBackground"]
+    c0, c1 = funcs["waitInBackgroundFlush"]
+    tick_fo = funcs["timeNewTicker"][0]
+    utf8_fo = funcs["toValidUTF8"][0]
+    t0, t1 = funcs["truncateTaskLogOutput"]
+
+    # 1) ticker: waitInBackground 里唯一 `call time.NewTicker`, 前一条 5B 是 `mov eax,imm32`。
+    calls = _calls_to_fo(data, w0, w1, tick_fo)
+    if len(calls) != 1:
+        raise PatchError(f"[#task-log-io] waitInBackground 里 time.NewTicker 调用 {len(calls)} 处(期望1)")
+    tick_call = calls[0]
+    imm_fo = tick_call - 5
+    stock_imm = b"\xb8" + struct.pack("<I", _TL_POLL_STOCK_NS)
+    patch_imm = b"\xb8" + struct.pack("<I", _TL_POLL_PATCHED_NS)
+    cur_imm = bytes(data[imm_fo : imm_fo + 5])
+    if cur_imm not in (stock_imm, patch_imm):
+        raise PatchError(f"[#task-log-io] NewTicker 前立即数形态不符@{hex(imm_fo)}: {cur_imm.hex()}")
+    # 通知超时是另一条 `imul rdx,rdx,0x3b9aca00`(不受影响), 两者必须同时存在才算语义没挪家。
+    notify_imul = b"\x48\x69\xd2" + struct.pack("<I", _TL_POLL_STOCK_NS)
+    if bytes(data).find(notify_imul, w0, w1) < 0:
+        raise PatchError("[#task-log-io] waitInBackground 里找不到独立的通知超时 1e9 乘法")
+
+    # 2) truncateTaskLogOutput ABI: rax/rbx=string, rcx=maxBytes; 返回 rax/rbx=string。
+    head = bytes(data[t0 : t0 + 0x40])
+    if b"\x48\x85\xc9" not in head or b"\x0f\x8e" not in head:
+        raise PatchError("[#task-log-io] truncateTaskLogOutput 头部找不到 `test rcx,rcx; jle` 签名")
+    if b"\x48\x39\xcb" not in head or b"\x7f" not in head:
+        raise PatchError("[#task-log-io] truncateTaskLogOutput 头部找不到 `cmp rbx,rcx; jg` 长度比较")
+    if not _calls_to_fo(data, t0, t1, utf8_fo):
+        raise PatchError("[#task-log-io] truncateTaskLogOutput 不再调用 ToValidUTF8StringWithReplacement")
+    marker = b"<truncated %d bytes>\n"
+    mfo = data.find(marker)
+    if mfo < 0:
+        raise PatchError("[#task-log-io] 找不到截断标记字符串")
+    marker_va = IB + pe_backend.file_off_to_rva(secs, mfo)
+    if not any(
+        data[k] in (0x48, 0x4C) and bytes(data[k + 1 : k + 3]) == b"\x8d\x05"
+        and IB + pe_backend.file_off_to_rva(secs, k) + 7 + struct.unpack_from("<i", data, k + 3)[0] == marker_va
+        for k in range(t0, t1 - 7)
+    ):
+        raise PatchError("[#task-log-io] truncateTaskLogOutput 里没有指向截断标记的 lea")
+
+    # 3) 蹦床(.agi49h +0x700): mov ecx,256KiB; jmp truncateTaskLogOutput。
+    leaf_raw, leaf_rva, _leaf_hdr = _ensure_leaf_section(data)   # 段头站点归 #49h
+    stub_fo = leaf_raw + _TL_STUB_DELTA
+    tramp_rva = leaf_rva + _TL_STUB_DELTA
+    trunc_rva = pe_backend.file_off_to_rva(secs, t0)
+    blk = _X64Block(tramp_rva)
+    blk.raw(b"\xb9" + struct.pack("<I", _TL_MAX_BYTES))   # mov ecx, 256 KiB
+    blk.jmp(trunc_rva)                                     # jmp truncateTaskLogOutput
+    stub = blk.build() + _TL_MAGIC
+    if len(stub) != 14:
+        raise PatchError(f"[#task-log-io] 蹦床长度 {len(stub)} != 14")
+
+    # 4) 调用点: waitInBackground.func1 里唯一的 UTF-8 调用(目标 = stock 或本蹦床)。
+    flush_calls = []
+    for k in range(c0, c1 - 5):
+        if data[k] != 0xE8:
+            continue
+        rel = struct.unpack_from("<i", data, k + 1)[0]
+        # stock 用 fo 空间比(.text 内 fo/rva 差常量); 蹦床在 .agi49h, fo/rva 差值不同 => 用 VA 比。
+        if k + 5 + rel == utf8_fo or IB + pe_backend.file_off_to_rva(secs, k) + 5 + rel == IB + tramp_rva:
+            flush_calls.append(k)
+    if len(flush_calls) != 1:
+        raise PatchError(f"[#task-log-io] func1 里 ToValidUTF8/蹦床 调用 {len(flush_calls)} 处(期望1)")
+    call_fo = flush_calls[0]
+    if call_fo < c0 + 8 or call_fo + 0x40 > c1:
+        raise PatchError("[#task-log-io] func1 调用点超出预期函数体范围")
+    # 调用前两条: `mov rax,[rsp+..]` `mov rbx,[rsp+..]` (= 要净化的 string)
+    if not (bytes(data[call_fo - 10 : call_fo - 5])[:4] == b"\x48\x8b\x44\x24"
+            and bytes(data[call_fo - 5 : call_fo])[:4] == b"\x48\x8b\x5c\x24"):
+        raise PatchError(f"[#task-log-io] func1 调用前 string 装载形态变了: {bytes(data[call_fo - 10 : call_fo]).hex()}")
+    # 调用后 LogProgress 参数装配: mov rdi,rax; mov rsi,rbx; mov r8d,1 (overwrite=true)
+    marshal = b"\x48\x89\xc7\x48\x89\xde\x41\xb8\x01\x00\x00\x00"
+    if marshal not in bytes(data[call_fo + 4 : call_fo + 0x20]):
+        raise PatchError("[#task-log-io] func1 调用后 LogProgress 参数装配变了")
+    # 再往后应有接口方法调用 (`call rXX`, FF /2), 即 LogProgress 的 blr 等价物
+    tail = bytes(data[call_fo + 0x20 : call_fo + 0x40])
+    if not any(tail[k] == 0xFF and 0xD0 <= tail[k + 1] <= 0xD7 for k in range(len(tail) - 1)):
+        raise PatchError("[#task-log-io] func1 里找不到 LogProgress 接口调用")
+
+    call_orig = x64codec.call_rel32(IB + pe_backend.file_off_to_rva(secs, call_fo),
+                                    IB + pe_backend.file_off_to_rva(secs, utf8_fo))
+    call_patched = x64codec.call_rel32(IB + pe_backend.file_off_to_rva(secs, call_fo), IB + tramp_rva)
+    cur_call = bytes(data[call_fo : call_fo + 5])
+    if cur_call not in (call_orig, call_patched):
+        raise PatchError(f"[#task-log-io] func1 调用点字节漂移@{hex(call_fo)}: {cur_call.hex()}")
+
+    # 5) 幂等: 蹦床槽只接受空(0/CC)或同一份蹦床。
+    cur_stub = bytes(data[stub_fo : stub_fo + len(stub)])
+    if cur_stub and cur_stub != stub and any(b not in (0x00, 0xCC) for b in cur_stub):
+        raise PatchError(f"[#task-log-io] .agi49h +0x{_TL_STUB_DELTA:x} 被占用: {cur_stub[:8].hex()}")
+    if cur_call == call_patched and cur_stub != stub:
+        raise PatchError("[#task-log-io] 已补丁形态下蹦床字节与重建结果不一致")
+
+    return [
+        ({"id": "task_log_ticker_4s", "domain": "task-log-io",
+          "note": "task-log-io(上游 6ecc8f3) tools.(*runningCommand).waitInBackground: 日志刷新 ticker 1s -> 4s; "
+                  "通知超时 1e9 乘法与首刷/完成/取消刷不动"},
+         imm_fo, patch_imm),
+        ({"id": "task_log_cap_256k", "domain": "task-log-io",
+          "note": f"task-log-io(上游 6ecc8f3) waitInBackground.func1: UTF-8 净化调用改跳 .agi49h +0x{_TL_STUB_DELTA:x} 蹦床, "
+                  "蹦床置 ecx=256KiB 后尾跳 handlers.truncateTaskLogOutput(保留 stock 调用点 PC/栈图)"},
+         call_fo, call_patched),
+        ({"id": "task_log_cap_256k_stub", "domain": "task-log-io",
+          "note": f"task-log-io 蹦床(.agi49h +0x{_TL_STUB_DELTA:x}): mov ecx,0x40000; jmp truncateTaskLogOutput"},
+         stub_fo, stub),
+    ]

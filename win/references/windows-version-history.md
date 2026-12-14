@@ -29,6 +29,7 @@ $env:AGY_PROBE_DUMP=<dir>; python -u -X utf8 win\probe_agy_win.py live [--ka-wai
 | v1.5.21 | 已适配 | 上游只改定位器(没新增语义), Windows 需按新二进制重新定位 → 177 站点; `.text` 尾洞缩到 58B, cave 类全迁 `.agi49h` |
 | v1.5.27 | 已适配 | 上游新增 `auto_resume_disable`(关跨进程自动恢复) → 178 站点; pending/site53/site54 定位全部动态化; 折叠块 header 修复 |
 | v1.5.30 (含上游 v1.5.28) | 已适配 | 180 站点(含 Site#15 statusline 15s 空闲刷新); 符号搬迁 + switch/anchor 漂移; statusline 脚本整份同步 v1.5.30 字段; 模板 v1.5.30 5/5 |
+| v1.5.30 + 上游 `6ecc8f3` | 已适配 | 新增 `task-log-io` 语义域 → **183 站点**: 后台任务进度日志 1s→4s + 256KiB 尾巴 |
 
 ## v1.5.19 的 3 个新语义域(仍在生效)
 
@@ -151,3 +152,38 @@ $env:AGY_PROBE_DUMP=<dir>; python -u -X utf8 win\probe_agy_win.py live [--ka-wai
   discover -s win/tests` → 23 tests OK(2 skip 带理由: win 无 doctor、无 `_rehearsal_result`)。
   顺带修了两个 win 侧既有 bug: `rehearse` 曾直接 `rmtree` 调用方 `--dir`(上游语义是只在私有
   子目录里清理); `probe_agy_win` 引用了 `capture_prompt.REPO` 而 win 副本没定义(补 `REPO`)。
+
+## 上游 `6ecc8f3` task-log-io(同版本补丁组, 180 → 183 站点)
+
+上游给 v1.5.30 追加了一个语义组: 后台 shell 任务的进度日志原来每 1s 把累计输出**整份重写**,
+长跑任务下是二次方 SSD 写放量。两处改动:
+
+1. `tools.(*runningCommand).waitInBackground` 的日志刷新 ticker 立即数 1s(`0x3b9aca00`)→
+   4s(`0xee6b2800`); 通知超时那处独立的 `imul rdx,rdx,0x3b9aca00` 不动, 首刷/完成/取消刷也不动。
+2. `waitInBackground.func1` 里对 `goutils.ToValidUTF8StringWithReplacement` 的调用改跳一个
+   蹦床, 蹦床置 `256 KiB` 后尾跳 `handlers.truncateTaskLogOutput`(它自己会再走 UTF-8 净化)。
+
+x64 落地(`win/agy_patch_win/cortex.py::_resolve_task_log_io`, 策略 `task_log_io`):
+
+- 定位 ticker: `waitInBackground` 内**唯一** `call time.NewTicker`, 前 5B 必须是
+  `mov eax,imm32`; 同时断言函数内存在那条独立的通知超时乘法, 否则说明语义挪家。
+- 定位调用点: `waitInBackground.func1` 内唯一 `call` 目标 ∈ {`ToValidUTF8`, 本蹦床};
+  并校验调用前 `mov rax/rbx,[rsp+..]`(string 装载) 与调用后
+  `mov rdi,rax; mov rsi,rbx; mov r8d,1`(LogProgress 装配) + 其后的接口 `call rXX`。
+- 蹦床放 `.agi49h +0x700`(10B 代码 + 4B magic `TLI\x01`): `mov ecx,0x40000; jmp truncateTaskLogOutput`。
+  上游把蹦床放在 `[moduledata.maxpc, etext)`; x64 侧用追加段, 同样是**不在 pclntab 内**的可执行区,
+  异步抢占会跳过(本项目 15+ 个桩同模式, live 验证过)。
+- `truncateTaskLogOutput` ABI 断言: `rax/rbx`=string、`rcx`=maxBytes, 头部有 `test rcx,rcx; jle`
+  与 `cmp rbx,rcx; jg`, 内部仍 `call ToValidUTF8`, 且函数内有指向 `<truncated %d bytes>\n` 的 `lea`。
+- 幂等: 蹦床槽只接受空(0/CC)或同一份蹦床; 调用点按 **VA** 比 target(`.agi49h` 与 `.text` 的
+  fo/rva 差值不同 —— 早期按 fo 比会漏认已补丁形态)。
+
+验证: `--probe` **183/183**; 沙箱 apply → 二次 apply 幂等(SHA 不变, 3 个新站点报"跳过(已补丁)")
+→ revert 与打之前逐字节一致; `--version` 1.5.30 exit0; `sites_diff_win.py` 183 站点 0 漂移;
+live 全绿(与本组无关的语义未回归)。
+
+未验路径(如实记录): 真正跑一条长命令观察进度文件 **mtime 间隔 4s 与 256KiB 截断** 需要
+mock 网关吐出 `run_command` 的 `functionCall` 并让 OneHarness 真的执行 —— 本仓库的 mock 只回
+文本流, 没实现该协议; 上游自己也只有合成 Mach-O 的 resolve/apply/revert 测试, 没有端到端。
+本组因此与上游同为"机械层 + 可运行层 + 语义层未端到端"的验证强度。
+

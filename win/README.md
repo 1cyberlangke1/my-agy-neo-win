@@ -9,7 +9,7 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 
 | 组件 | Windows 方案 | 状态 |
 | :--- | :--- | :--- |
-| 二进制补丁器 | `patch_agy_win.py`（shim）+ `agy_patch_win/` 包 + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ **适配 agy v1.5.30，180 站点全绿**，`--probe/--apply/--revert` 四层验证通过（详见 `references/windows-version-history.md`） |
+| 二进制补丁器 | `patch_agy_win.py`（shim）+ `agy_patch_win/` 包 + `pe_backend.py` + `sites_win.json`（纯新增，不改上游） | ✅ **适配 agy v1.5.30，183 站点全绿**，`--probe/--apply/--revert` 四层验证通过（详见 `references/windows-version-history.md`） |
 | 运行时脚本 `title.sh` / `statusline.sh` | `title.sh` 原版原样运行；`statusline_win.sh` = 原版副本 + 4 处本机适配（PATH git / tail / 注册表明暗 / max effort 档）——上游 `statusline.sh` 零改动 | ✅ 实测运行（含 `max` 档渲染 `Ne-max`） |
 | 包装器 `hub-wrapper.sh` | VS Code 扩展 spawn `~/.gemini/bin/agy` 时才需要；`hub-wrapper_win.sh` = 上游 v1.5.30 整份 + 2 处本机适配（`agy-bin` 不可执行时回退 `%LOCALAPPDATA%\agy\bin\agy.exe`、删 macOS Keychain 块）——上游同步到 999468f/0f78ecf/9f6b6ce/c5baf66 的网关重写（仅内联 `--settings` 触发网关、jq 改写、内联模型名注入、config.json 模型目录） | ✅ 回归 5/5（`win/tests/test_upgrade.py`） |
 | MCP `consult_gemini` | TCP loopback 适配（`consult_gemini/_compat.py`） | ✅ 已适配 |
@@ -214,8 +214,8 @@ apply 时会生成 `<exe>.tplbak` 整文件备份，revert 从它恢复（字节
 
 | 工具 | 验证什么 | 实测结果 |
 | :--- | :--- | :--- |
-| `patch_agy_win.py --probe` | 站点锚点唯一、字节匹配、形状指纹、幂等 | **180/180**（v1.5.30） |
-| `sites_diff_win.py <stock> <patched>` | 同版本 stock/patched 只改补丁字节、周边零漂移 | 180 站点 0 漂移（追加段桩跳过上下文对比；动态站点按 patched 实际字节复核幂等） |
+| `patch_agy_win.py --probe` | 站点锚点唯一、字节匹配、形状指纹、幂等 | **183/183**（v1.5.30 + 上游 `6ecc8f3`） |
+| `sites_diff_win.py <stock> <patched>` | 同版本 stock/patched 只改补丁字节、周边零漂移 | 183 站点 0 漂移（追加段桩跳过上下文对比；动态站点按 patched 实际字节复核幂等） |
 | `probe_agy_win.py <stock> <patched> <dir>` | TUI 屏幕快照 diff（本地 mock Gemini + pywinpty） | 实测可见差异：`> hello` 的 `───` 横线与空输入框行消失（`render_user_prompt_no_rule_25` + sticky header 单行），`▸ Thought` 行两侧一致 |
 | `wire_agy_win.py <stock> <patched>` | `--print` 请求体 diff（本地 recorder） | 规范化后 system prompt 长度相同，差异仅运行噪音（临时目录/UUID） |
 | `probe_agy_win.py live --binary <patched>` | 原作者语义验证：SessionId / keepalive telemetry / DEC 2031 / /thinking 折叠 / 浅色代码主题 | **v1.5.30 全绿**：`ok: SessionId, keepalive(state=1,left=12), 512K, DEC 2031 (237->254 + light code), /thinking off\|on orthogonal` |

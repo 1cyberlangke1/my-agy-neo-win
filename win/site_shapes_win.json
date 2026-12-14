@@ -492,6 +492,15 @@
  "subagentModelsGate_bypass": [
   "668ceb43687e363e"
  ],
+ "task_log_cap_256k": [
+  "36c0eb5e7d4d0289"
+ ],
+ "task_log_cap_256k_stub": [
+  "fc40e40d446068ba"
+ ],
+ "task_log_ticker_4s": [
+  "fda888e15317e325"
+ ],
  "thinking_shows_label_not_snippet": [
   "99045c147c49dc7d"
  ],

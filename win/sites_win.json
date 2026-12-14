@@ -594,6 +594,12 @@
    "note": "auto-resume(上游 54aa7c9) jetbox_summaries_store.(*Store).InterruptedConversationIDs -> 返回 nil slice, 禁用跨进程重启自动恢复, 防止多个 agy 实例互相抢活动会话/写坏 step_index"
   },
   {
+   "id": "task_log_io",
+   "strategy": "task_log_io",
+   "domain": "task-log-io",
+   "note": "task-log-io(上游 6ecc8f3) 后台 shell 任务进度日志: waitInBackground 的日志刷新 ticker 1s -> 4s, 且 waitInBackground.func1 的 UTF-8 净化调用改跳 .agi49h 蹦床(置 256KiB 后尾跳 handlers.truncateTaskLogOutput)。消除长跑任务的二次方 SSD 写放量; 最终 output.txt 与 LogProgress 共享路径不动"
+  },
+  {
    "id": "keepalive_telemetry",
    "strategy": "keepalive_telemetry",
    "domain": "cache-keepalive",
