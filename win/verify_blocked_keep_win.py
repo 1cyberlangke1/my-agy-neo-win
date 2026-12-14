@@ -5,7 +5,8 @@
     1) 复制传入的 agy.exe -> 临时副本, 打 blocked_keep 补丁
     2) 启动本地 mock 网关(GEMINI_API_KEY 模式), 按真实内容审查形态逐条返回
     3) 每个形态断言: 退出码 0 / 只发 1 次生成请求(不重试) /
-       只有 1 条 PLANNER_RESPONSE 且 status=DONE / 正文含已流式输出的原文 / 无 ERROR_MESSAGE
+       只有 1 条 PLANNER_RESPONSE 且 status=DONE / 正文含已流式输出的原文 /
+       恰好 1 条 ⚠ 提示(ERROR_MESSAGE, 仅本地显示)
     4) normal(STOP) 作为回归, 确认没把正常回复弄坏
     5) revert 后校验字节与原始副本一致
 
@@ -221,7 +222,10 @@ def main() -> int:
             continue
         check("%s: 不重试(1 次)" % name, cnt == 1, detail)
         if exp["content"] is not None:
-            check("%s: 无 ERROR_MESSAGE" % name, len(errors) == 0, "errs=%d" % len(errors))
+            warn = (errors[0].get("error") or errors[0].get("content") or "") if errors else ""
+            check("%s: 恰好 1 条 ⚠ 提示" % name, len(errors) == 1, "errs=%d" % len(errors))
+            check("%s: ⚠ 文本正确" % name, "blocked by content safety filters" in warn,
+                  "warn=%r" % warn[:40])
         if exp["content"] is not None:
             check("%s: 保留正文" % name, bool(planner) and content.startswith(exp["content"]),
                   "c=%r" % content[:30])
@@ -234,6 +238,8 @@ def main() -> int:
     ncontent = (nplanner[0].get("content") or "") if nplanner else ""
     check("normal_stop: 退出码 0", rc == 0, "rc=%d" % rc)
     check("normal_stop: 只请求 1 次", cnt == 1, "requests=%d" % cnt)
+    nerrs = [s for s in steps if s.get("type") == "ERROR_MESSAGE"]
+    check("normal_stop: 无 ⚠ 提示", len(nerrs) == 0, "errs=%d" % len(nerrs))
     check("normal_stop: 输出正常文本", BLOCKED_TEXT in ncontent,
           "c=%r" % ncontent[:30])
 

@@ -16,7 +16,7 @@ Windows 移植的核心原则与上游一致：**低跟随成本**。上游升�
 | 系统提示词模板覆盖 | `prompt_templates_win.py`（复用 `templates/`，PE 地址换算） | ✅ 已适配（`--version 1.5.30` 5/5） |
 | 多模态 skills / audio hook | `win/skills/{audio-inspect,visual-inspect}/`（Windows 适配副本）+ `win/hooks/`（audio-read-guard，走 MSYS2 zsh+python3），apply 默认安装路径时自动同步到 `~/.gemini/config/` | ✅ 实测同步 + hook allow/deny（详见 `references/windows-multimodal.md`） |
 | MCP 截图参考 | `win/mcp_config.example.json`（chrome-devtools WebP 参数参考；本机实际用 playwright，不自动装） | ✅ 参考 |
-| 内容审查防撤回 | `win/blocked_keep.py`（按符号定位 + 改 finishReason 跳转表，不写 cave）+ `win/verify_blocked_keep_win.py`（本地 mock 网关全形态验证） | ✅ **v1.5.30 实测 37/37**：PROHIBITED_CONTENT / SAFETY / BLOCKLIST / SPII / RECITATION 全 1 次请求、正文保留、status=DONE（详见 `references/windows-blocked-keep.md`） |
+| 内容审查防撤回 | `win/blocked_keep.py`（按符号定位 + 改 finishReason 跳转表 + 补 ⚠ 门控，不写 cave）+ `win/verify_blocked_keep_win.py`（本地 mock 网关全形态验证） | ✅ **v1.5.30 实测 43/43**：PROHIBITED_CONTENT / SAFETY / BLOCKLIST / SPII / RECITATION 全 1 次请求、正文保留、status=DONE、恰好 1 条 ⚠（不进上下文）（详见 `references/windows-blocked-keep.md`） |
 
 按语义分篇的站点文档见 `references/`：补丁引擎总览、palette 与排版、CoT 渲染、
 待办行、keepalive 遥测、运行时脚本与 hub、模板覆盖、审查与遥测逆向、版本历史与升级闭环、
@@ -48,7 +48,7 @@ win/
 ├── verify_new_domains_win.py    行为验证: work-efficiently(A) + subagent-models(C)
 ├── verify_reminder_win.py       行为验证: reminder hook(B), smart recorder 造单工具轮
 ├── verify_multimodal_win.py     行为验证: 多模态 skills / audio hook
-├── blocked_keep.py              内容审查防撤回（plannerTerminalState + finishReason 跳转表）
+├── blocked_keep.py              内容审查防撤回（plannerTerminalState + finishReason 跳转表 + ⚠ 门控）
 ├── verify_blocked_keep_win.py   防撤回验证: 本地 mock 网关全形态
 ├── prompt_templates_win.py      系统提示词模板覆盖
 ├── statusline_win.sh            statusline.sh 的本机适配副本
@@ -68,7 +68,7 @@ win/
     ├── windows-monitoring-teardown.md      审查与遥测体系逆向（isMonitorEnabled 总闸定性）
     ├── windows-version-history.md          版本历史与升级闭环(各版本要动什么/踩过的坑)
     ├── windows-update-and-compact.md       #7e 默认 512K 自动压缩 + 关后台静默更新 + 关跨进程自动恢复（上游 999468f / 54aa7c9）
-    ├── windows-blocked-keep.md             内容审查防撤回（plannerTerminalState + finishReason 跳转表）
+    ├── windows-blocked-keep.md             内容审查防撤回（plannerTerminalState + finishReason 跳转表 + ⚠ 门控）
     └── windows-multimodal.md              max effort 档 + 多模态 skills/audio hook/MCP 截图参考的 Windows 适配
 ```
 
