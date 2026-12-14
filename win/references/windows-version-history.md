@@ -182,8 +182,19 @@ x64 落地(`win/agy_patch_win/cortex.py::_resolve_task_log_io`, 策略 `task_log
 → revert 与打之前逐字节一致; `--version` 1.5.30 exit0; `sites_diff_win.py` 183 站点 0 漂移;
 live 全绿(与本组无关的语义未回归)。
 
-未验路径(如实记录): 真正跑一条长命令观察进度文件 **mtime 间隔 4s 与 256KiB 截断** 需要
-mock 网关吐出 `run_command` 的 `functionCall` 并让 OneHarness 真的执行 —— 本仓库的 mock 只回
-文本流, 没实现该协议; 上游自己也只有合成 Mach-O 的 resolve/apply/revert 测试, 没有端到端。
-本组因此与上游同为"机械层 + 可运行层 + 语义层未端到端"的验证强度。
+**端到端实测**(2026-12-14, `--print` 模式 + mock 网关吐 `run_command` 的 `functionCall`,
+`WaitMsBeforeAsync=500` 让它进后台)。观测对象 = 工具结果里给出的任务日志
+`~/.gemini/state/brain/<conv>/.system_generated/tasks/task-N.log`; 命令每 ~40ms 吐 10 行 ×520B。
+
+| 二进制 | 刷新次数 | 间隔 | 峰值 |
+| :--- | :--- | :--- | :--- |
+| **stock 等价**(把这 3 个站点字节还原) | 20 | 0.97~1.10s | 5KB → 111KB → 213KB → … → **2,036,000B**(持续增长) |
+| **补丁版** | 6 | 3.91 / 4.02 / 4.03 / 4.02s | 首次刷新即 **261,652B ≈ 256KiB**, 之后恒定 |
+
+结论: 4s 节流与 256KiB 尾巴都在真二进制上生效, 与上游语义一致; `stock` 对照证明这不是
+"本来就 4s" 的巧合。复现姿势: 请求体里的 `tools[].functionDeclarations` 直接给出
+`run_command` 的 schema(`CommandLine`/`toolSummary`/`WaitMsBeforeAsync`/`NotificationTimeoutSeconds`),
+mock 只需回一个 `functionCall` 即可让 OneHarness 真跑命令 —— 本仓库的常驻探针没有内置该场景,
+这次是用临时脚本验的(脚本已删, 方法记在此处)。
+
 
