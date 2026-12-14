@@ -27,7 +27,7 @@ python3 patch_agy.py --apply
 python3 probe_agy.py doctor
 ```
 
-For this release, look for **167 sites** and **21/21 groups**. Start `agy` and enter `/context` to check the active limit. You can then [enable the status line](#status-line).
+For this release, look for **170 sites** and **22/22 groups**. Start `agy` and enter `/context` to check the active limit. You can then [enable the status line](#status-line).
 
 <details>
 <summary>Which files does the installer change?</summary>
@@ -97,6 +97,8 @@ In the illustration above, `Ne-high` means Gemini 4 Neon at high effort. The two
 The star pulses while the agent works. A `⊹` marks a running tool and a `⋆` marks a completed one. With `/thinking off`, each finished thought folds into a short summary. Use `/thinking on` or `Ctrl+O` to expand it without changing verbosity. The prompt bar and code colors follow your terminal theme.
 
 If you work in several terminals, starting a new `agy` process no longer automatically resumes interrupted conversations. Use `/resume` to pick one up yourself.
+
+Background shell command progress logs (`task-*.log`) are capped to the latest 256 KiB with a truncation marker and refreshed every 4 seconds instead of rewriting unbounded output every second. Immediate flushes on start, normal completion and cancellation stay intact, and final command output files (`steps/<n>/output.txt`) are untouched.
 
 ## Models and subagents
 
