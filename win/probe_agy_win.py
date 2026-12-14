@@ -1080,6 +1080,206 @@ def run_image_paste_probe(binary: Path) -> tuple[bool, str]:
     return True, "image paste: TUI alive, media attached rendered"
 
 
+# --- blocked turn TUI probe ---------------------------------------------------------------------
+
+# 内容审查两种落点在 TUI 里的期望: finishReason 那条带正文, HTTP 400 那条没有正文可留。
+BLOCKED_WARN = "blocked by content safety filters"
+BLOCKED_BODY = "（开始输出）（应显示的正文）"
+BLOCKED_400_MSG = (
+    "Your previous response was blocked by content safety filters: The model output could not be "
+    "generated. This output contains sensitive words that violate Google's Generative AI Prohibited "
+    "Use policy."
+)
+
+
+def _blocked_handler(mode: str, counter: dict) -> type:
+    """造 mock handler: 主生成请求按 mode 答, 其它请求回 Title。
+
+    input=mode("finish" 内容审查 / "http400" 服务端拒绝) + counter; output=handler 类;
+    预期=只有 "streamGenerateContent" 且请求体 >= 12000 字节才算主生成(与 run_live_probe 同判据)。
+    """
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_: object) -> None:
+            pass
+
+        def _send(self, body: bytes, ctype: str) -> None:
+            self.send_response(200)
+            self.send_header("content-type", ctype)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+            if not ("streamGenerateContent" in self.path and len(json.dumps(body)) >= 12000):
+                reply = json.dumps({
+                    "candidates": [{"content": {"role": "model", "parts": [{"text": "Title"}]},
+                                    "finishReason": "STOP"}],
+                    "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 1,
+                                      "totalTokenCount": 11},
+                }).encode()
+                if "streamGenerateContent" in self.path:
+                    self._send(b"data: " + reply + b"\n\n", "text/event-stream")
+                else:
+                    self._send(reply, "application/json")
+                return
+            counter["main"] += 1
+            if mode == "http400":
+                payload = json.dumps({"error": {"code": 400, "message": BLOCKED_400_MSG,
+                                                "status": "INVALID_ARGUMENT"}}).encode()
+                self.send_response(400)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            chunks = [
+                {"candidates": [{"content": {"role": "model", "parts": [{"text": BLOCKED_BODY}]}}]},
+                {"candidates": [{"content": {"role": "model", "parts": []},
+                                 "finishReason": "PROHIBITED_CONTENT"}]},
+            ]
+            self._send(b"".join(b"data: " + json.dumps(c, ensure_ascii=False).encode() + b"\n\n"
+                                for c in chunks), "text/event-stream")
+
+    return Handler
+
+
+def _blocked_tui_session(binary: Path, mode: str, wait: float = 12.0) -> tuple[list[str], list[int], bool]:
+    """跑一次被拦会话: onboarding -> 第 1 轮 -> 第 2 轮。
+
+    input=binary + mode + 每轮等待秒数;
+    output=(第1/2轮屏幕可见文本, [轮1时主请求数, 轮2后主请求数], pty 是否关闭);
+    预期=只读; 主请求数在轮2后 +1 说明会话真的还活着。
+    """
+    counter = {"main": 0}
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _blocked_handler(mode, counter))
+    server.handle_error = lambda *a: None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    root = Path(tempfile.mkdtemp(prefix=f"agy-blocked-{mode}-"))
+    workspace = root / "work"
+    workspace.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AGY_", "GEMINI_", "GOOGLE_"))}
+    env.update(
+        TERM="xterm-256color", COLORTERM="truecolor",
+        AGY_CLI_DISABLE_AUTO_UPDATE="true", AGY_CLI_AUTO_COMPACT_OVERRIDE="512K",
+        AGY_LLM_GATEWAY_URL=f"http://127.0.0.1:{server.server_port}",
+        AGY_LLM_GATEWAY_API_KEY="probe", AGY_LLM_GATEWAY_WIRE_PROTOCOL="genai",
+        AGY_LLM_GATEWAY_MODELS="gemini-4-hydrogen-high", AGY_CACHE_MAX_TOUCHES="12",
+    )
+    settings = {"modelProvider": "", "model": "gemini-4-hydrogen-high", "verbosity": "high",
+                "showThinking": False, "showTips": False}
+    argv = [str(binary), f"--app_data_dir={_state_subdir(root / 'state')}", "--settings", json.dumps(settings)]
+    proc, q, raw, stop = _spawn_pty(argv, workspace, env)
+    screen = Screen()
+    closed = [False]
+
+    def pump(seconds: float) -> None:
+        deadline = time.time() + seconds
+        while True:
+            remain = deadline - time.time()
+            if remain <= 0:
+                return
+            try:
+                chunk = q.get(timeout=remain)
+            except queue.Empty:
+                return
+            if chunk is None:
+                closed[0] = True
+                return
+            if chunk.startswith("<READ_ERROR:"):
+                closed[0] = True
+                return
+            if "\x1b]11;?" in chunk:
+                if not _write_or_close(proc, "\x1b]11;rgb:0000/0000/0000\x1b\\"):
+                    closed[0] = True
+                    return
+            if "\x1b[c" in chunk or "\x1b[0c" in chunk:
+                if not _write_or_close(proc, "\x1b[?62;22c"):
+                    closed[0] = True
+                    return
+            if "\x1b[6n" in chunk:
+                if not _write_or_close(proc, f"\x1b[{screen.row + 1};{min(screen.col, COLS - 1) + 1}R"):
+                    closed[0] = True
+                    return
+            screen.feed(chunk)
+
+    def plain() -> str:
+        """屏幕可见文本(去掉带样式的 run 行)。"""
+        return "\n".join(ln for ln in screen.dump().splitlines() if "~ [" not in ln)
+
+    screens: list[str] = []
+    mains: list[int] = []
+    try:
+        pump(4)
+        # gateway 模式的引导页是"信任/继续/完成"这类确认: 见到就回车, 直到输入框出现。
+        # 不能按固定次数连按 —— 信任页在慢机/冷启动时可能 6 秒后才上屏。
+        # 不用 ONBOARDING 的箭头序列: 那套是给 --settings modelProvider=gemini 的页面顺序调的,
+        # 这里的向下箭头会落到 "Do you trust" 的 "No, exit" 上。
+        deadline = time.time() + 25
+        while not closed[0] and time.time() < deadline:
+            dump = screen.dump()
+            if "? for shortcuts" in dump:
+                break
+            if any(k in dump for k in ("Do you trust", "Continue", "Next", "Accept", "Theme", "Done")):
+                if not _write_or_close(proc, "\r"):
+                    closed[0] = True
+                    break
+            pump(1.5)
+        for text in ("hello\r", "again\r"):
+            if closed[0] or not _write_or_close(proc, text):
+                closed[0] = True
+                break
+            pump(wait)
+            screens.append(plain())
+            mains.append(counter["main"])
+    finally:
+        stop.set()
+        try:
+            proc.terminate(force=True)
+        except (OSError, EOFError):
+            pass
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(root, ignore_errors=True)
+    if len(screens) < 2:
+        screens += [""] * (2 - len(screens))
+    if len(mains) < 2:
+        mains += [mains[-1] if mains else 0] * (2 - len(mains))
+    return screens, mains, closed[0]
+
+
+def run_blocked_tui_probe(binary: Path) -> tuple[bool, str]:
+    """TUI 里两种内容审查形态: 正文保留(如有) + ⚠ 显示 + 不重试 + 会话存活。
+
+    input=二进制路径; output=(ok, detail); 预期=只读, 走本地 gateway mock, 不碰真实账号。
+    为什么加这一相: 补丁的最终效果是界面, 机械层和 --print 都看不到 TUI 的渲染结果。
+    """
+    problems: list[str] = []
+    notes: list[str] = []
+    for mode in ("finish", "http400"):
+        screens, mains, closed = _blocked_tui_session(binary, mode)
+        turn1, turn2 = screens
+        has_warn = BLOCKED_WARN in turn1
+        has_body = BLOCKED_BODY in turn1
+        if closed:
+            problems.append(f"{mode}: TUI exited")
+        if not has_warn:
+            problems.append(f"{mode}: turn 1 shows no ⚠")
+        if mode == "finish" and not has_body:
+            problems.append(f"{mode}: turn 1 lost the body")
+        if mains[0] != 1:
+            problems.append(f"{mode}: turn 1 sent {mains[0]} requests (retried?)")
+        if mains[1] != 2:
+            problems.append(f"{mode}: turn 2 did not run (main={mains[1]})")
+        notes.append(f"{mode}: body={has_body} warn={has_warn} req={mains[0]}->{mains[1]} closed={closed}")
+    if problems:
+        return False, "blocked-tui: " + "; ".join(problems)
+    return True, "blocked-tui: " + " | ".join(notes)
+
+
 def rehearse(stock: Path | None, old: Path | None, workdir: Path | None, no_tui: bool) -> int:
     """Rehearse an upgrade on copies and report, step by step, whether the patch still holds."""
     report: list[tuple[str, str, str]] = []
@@ -1228,6 +1428,8 @@ def main() -> int:
     live.add_argument("--image-paste", action="store_true",
                       help="also paste a clipboard image into the TUI (regression for the #16 stack-slot drift; "
                            "REPLACES your clipboard with a test bitmap)")
+    live.add_argument("--blocked-tui", action="store_true",
+                      help="also drive two blocked turns in the TUI (body kept + ⚠ shown + no retry; ~45s)")
     reh = sub.add_parser("rehearse", help="rehearse an upgrade on copies: fetch, resolve, patch, probe")
     reh.add_argument("--stock", type=Path, help="a clean binary of the new release (default: fetch it if one is newer)")
     reh.add_argument("--old", type=Path, help="the clean binary to compare with (default: the installed version's .orig)")
@@ -1250,6 +1452,10 @@ def main() -> int:
             ok3, detail3 = run_image_paste_probe(args.binary)
             ok = ok and ok3
             detail += " | " + detail3
+        if args.blocked_tui:
+            ok4, detail4 = run_blocked_tui_probe(args.binary)
+            ok = ok and ok4
+            detail += " | " + detail4
         print(("ok: " if ok else "FAIL: ") + detail)
         return 0 if ok else 1
     if args.command == "rehearse":

@@ -111,6 +111,7 @@ patched: 90 90 90 90 90 90
 ```
 python -u -X utf8 win\blocked_keep.py probe|patch|revert <agy.exe>
 python -u -X utf8 win\verify_blocked_keep_win.py [--binary <agy.exe>] [--only <关键字>]
+python -u -X utf8 win\probe_agy_win.py live --blocked-tui --binary <agy.exe>
 ```
 
 `verify_blocked_keep_win.py` 的做法：
@@ -128,6 +129,25 @@ v1.5.21 实测：**37/37 PASS**（stock 同一套 mock 是 5 次请求，能红�
 v1.5.30 复测：**43/43 PASS**，`revert` 后 SHA256 与 stock 完全一致（符号与跳转表由
 `core.plannerTerminalState` / `core.resolveModelOutput` /
 `posthooks.NewContentFilterCheckHook.func1` 动态定位，换版无需改常量）。
+
+### TUI 级（`probe_agy_win.py live --blocked-tui`）
+
+`verify_blocked_keep_win.py` 走的是 `--print`，看不到 TUI 渲染。这一相用 pywinpty 起真 TUI
+（本地 gateway mock），onboarding 后连发两轮，断言“正文 / ⚠ / 请求次数 / 会话存活”：
+
+| 形态 | 正文 | ⚠ | 主请求 | 会话 |
+| :--- | :--- | :--- | :--- | :--- |
+| `finishReason=PROHIBITED_CONTENT` | ✅ `（开始输出）（应显示的正文）` 上屏 | ✅ `⚠ The response was blocked by content safety filters.` | 1 → 2（无重试） | ✅ 第二轮照常发新请求 |
+| 服务端 HTTP 400 | — 无正文可留 | ✅ `⚠ Your previous response was blocked…` + Error ID | 1 → 2（无重试） | ✅ 同上 |
+
+v1.5.30 实测输出：
+
+```
+blocked-tui: finish: body=True warn=True req=1->2 closed=False | http400: body=False warn=True req=1->2 closed=False
+```
+
+引导页判据用“输入框出现（`? for shortcuts`）”而不是按固定次数连按：冷启动时信任页可能 6 秒后
+才上屏，固定次数会把回车打进空档。
 
 ## 5. 边界
 
@@ -149,3 +169,5 @@ v1.5.30 复测：**43/43 PASS**，`revert` 后 SHA256 与 stock 完全一致（�
   脚本零改动即通过；live 复测 37/37
 - v1.5.30 追加：新增 C 站点（正文保留时也显示 ⚠），live 扩到 43/43，
   `normal_stop` 增加"无 ⚠"回归断言
+- v1.5.30 追加 2：`probe_agy_win.py live --blocked-tui`（TUI 级：正文上屏 + ⚠ 上屏 +
+  1 次请求 + 第二轮存活），默认关闭以免拖慢常规 live
