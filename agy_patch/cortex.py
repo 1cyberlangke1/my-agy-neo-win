@@ -1,4 +1,4 @@
-"""Cortex & language-server resolvers: context-window clamps, auto-update, auto-resume, task-log I/O, tool monitors, work-efficiently, subagent models, and prompt templates."""
+"""Cortex & language-server resolvers: context-window clamps, auto-update, auto-resume, tool monitors, work-efficiently, subagent models, and prompt templates."""
 
 from __future__ import annotations
 
@@ -11,24 +11,17 @@ from .asm import (
     PatchSite,
     _adrp_add_at,
     _calls_to,
-    _decode_sp_add,
-    _go_text_end_cave,
     _recoverable,
     _sp_slot,
     assert_unreachable,
     branch_target,
-    decode_branch_target,
     encode_adr,
     encode_b,
-    encode_bl,
     find_unique_anchor,
 )
 from .caves import AUTO_COMPACT_LEAF_ROOM, _auto_compact_leaf_base
 
 DEFAULT_AUTO_COMPACT_SPEC = b"512K"
-TASK_LOG_MAX_BYTES = 256 * 1024  # 0x40000: matches handlers.runTaskListeners.func7
-TASK_LOG_POLL_STOCK_NS = 1_000_000_000  # 0x3b9aca00 (1s)
-TASK_LOG_POLL_PATCHED_NS = 4_000_000_000  # 0xee6b2800 (4s, fits 32-bit movz+movk)
 
 
 def _checkpoint_override_sites(
@@ -120,12 +113,22 @@ def _resolve_context_window_sites(
     usage percentage against the same effective threshold.
     """
     # 7a. utils.GetCheckpointConfig -> remove hardcoded min(threshold, 256000) (0x3e800) ceiling
-    s7a_off = find_unique_anchor(
-        data,
-        funcs["GetCheckpointConfig"],
-        bytes.fromhex("e35740b9"),
-        "Site 7a (GetCheckpointConfig 256K clamp)",
-    )
+    word = lambda o: struct.unpack_from("<I", data, o)[0]
+    s7a_orig = bytes.fromhex("04009dd26400a0f27f00046b04009dd26400a0f26330849a")
+    s7a_patched = bytes.fromhex("1f2003d5" * 6)
+    g0, g1 = funcs["GetCheckpointConfig"]
+    s7a_hits = [
+        o
+        for o in range(g0 + 4, g1 - 28, 4)
+        if bytes(data[o : o + 24]) in (s7a_orig, s7a_patched)
+        and (word(o - 4) & 0xFFC003FF) == 0xB94003E3  # ldr w3, [sp, #imm]
+        and (word(o + 24) & 0xFFC003FF) == 0xB90003E3  # str w3, [sp, #imm]
+    ]
+    if len(s7a_hits) != 1:
+        raise RuntimeError(
+            f"Site 7a (GetCheckpointConfig 256K clamp): expected 1 match in {hex(g0)}..{hex(g1)}, found {len(s7a_hits)}"
+        )
+    s7a_off = s7a_hits[0]
     s7a_va = VM_BASE + s7a_off
 
     # 7c. chatconverters.(*TrajectoryChatConverter).getMaxTokensForStep -> disable 64K USER_INPUT step clamp
@@ -138,7 +141,6 @@ def _resolve_context_window_sites(
     s7c_va = VM_BASE + s7c_off
 
     # 7d. serializers.DefaultSerializer.stepToMessage -> route STEP_TYPE_USER_INPUT (0xe) to zero-limit branch
-    word = lambda o: struct.unpack_from("<I", data, o)[0]
     s7d_start, s7d_end = funcs["stepToMessage"]
     s7d_hits = [
         o + 8
@@ -164,7 +166,7 @@ def _resolve_context_window_sites(
         raise RuntimeError(
             f"AutoCompactOverrideSpec: expected adjacent os.Getenv + strings.TrimSpace calls, found {len(getenv_calls)}/{len(trim_calls)}"
         )
-    leaf_off = _auto_compact_leaf_base(data)
+    leaf_off = _auto_compact_leaf_base(funcs)
     leaf_va = VM_BASE + leaf_off
     leaf_bytes = (
         struct.pack("<I", 0xB5000061)  # cbnz x1, +0x0c (ret)
@@ -192,8 +194,8 @@ def _resolve_context_window_sites(
             name="utils.GetCheckpointConfig -> remove 256K (0x3e800) ceiling",
             va=s7a_va,
             offset=s7a_off,
-            original=bytes.fromhex("04009dd26400a0f27f00046b04009dd26400a0f26330849a"),
-            patched=bytes.fromhex("1f2003d5" * 6),
+            original=s7a_orig,
+            patched=s7a_patched,
         ),
         *_checkpoint_override_sites(data, funcs),
         PatchSite(
@@ -222,10 +224,10 @@ def _resolve_context_window_sites(
         ),
         PatchSite(
             domain="context-window",
-            name='__TEXT fill -> AutoCompactOverrideSpec leaf: return "512K" when env override is unset',
+            name='halloween.renderLogoWith -> AutoCompactOverrideSpec leaf: return "512K" when env override is unset',
             va=leaf_va,
             offset=leaf_off,
-            original=bytes(len(leaf_bytes)),
+            original=_recoverable(data, leaf_off, leaf_bytes),
             patched=leaf_bytes,
         ),
     )
@@ -515,240 +517,6 @@ def _resolve_subagent_model_sites(
             offset=gate_off,
             original=_recoverable(data, gate_off, gate_patched),
             patched=gate_patched,
-        ),
-    )
-
-
-def _resolve_task_log_io_sites(
-    data: bytes | bytearray, funcs: dict[str, tuple[int, int]]
-) -> tuple[PatchSite, ...]:
-    """Bound OneHarness background command progress logs to a 256 KiB tail polled every 4s.
-
-    Upstream's Cortex handler (`handlers.(*RunCommandHandler).runTaskListeners.func7`) already
-    caps task progress logs via `handlers.truncateTaskLogOutput(output, 256 KiB)`, whereas the
-    active CLI OneHarness path (`tools.(*runningCommand).waitInBackground` and `.func1`) polls
-    every 1s and rewrites the entire accumulated output buffer on any change via `LogProgress`.
-
-    1. In `waitInBackground`, widen the `time.NewTicker` interval immediate from 1s (`0x3b9aca00`)
-       to 4s (`0xee6b2800`) in place, leaving the adjacent notification-timeout `1e9` multiplier
-       and the initial/completion/cancellation flushes untouched.
-    2. In `waitInBackground.func1`, keep the exact stock Go call-site PC (`bl ToValidUTF8...`)
-       and redirect it to an 8-byte non-`pclntab` trampoline in the Go linker's `[maxpc, etext)`
-       fill that loads `x2 = 0x40000` (256 KiB) and tail-jumps to `handlers.truncateTaskLogOutput`.
-       Because `truncateTaskLogOutput` receives the caller's untouched `sp` and return PC (`x30`),
-       its `morestack` and GC scans use the exact stock stack map, and because the trampoline sits
-       outside `moduledata.maxpc`, `runtime.isAsyncSafePoint` never preempts inside it.
-    """
-    word = lambda o: struct.unpack_from("<I", data, o)[0]
-
-    wib_bounds = funcs["waitInBackground"]
-    flush_bounds = funcs["waitInBackgroundFlush"]
-    ticker_fn = funcs["timeNewTicker"][0]
-    to_utf8_fn = funcs["toValidUTF8"][0]
-    trunc_bounds = funcs["truncateTaskLogOutput"]
-
-    # 1. Verify waitInBackground's 1s log-flush ticker and confirm it is distinct from notification timeout.
-    ticker_calls = _calls_to(data, wib_bounds, ticker_fn)
-    if len(ticker_calls) != 1:
-        raise RuntimeError(f"waitInBackground: expected 1 time.NewTicker call, found {len(ticker_calls)}")
-    tick_call = ticker_calls[0]
-    if tick_call < wib_bounds[0] + 8:
-        raise RuntimeError("waitInBackground: time.NewTicker call too close to function start")
-    if decode_branch_target(data, tick_call, 0x94000000, "waitInBackground time.NewTicker") != VM_BASE + ticker_fn:
-        raise RuntimeError("waitInBackground: ticker call target mismatch")
-
-    flush_entry_va = VM_BASE + flush_bounds[0]
-    closure_loads = [
-        o
-        for o in range(wib_bounds[0], tick_call - 8, 4)
-        if _adrp_add_at(data, o, 1) == flush_entry_va
-    ]
-    if len(closure_loads) != 1:
-        raise RuntimeError(
-            f"waitInBackground: expected 1 adrp+add of waitInBackground.func1 before ticker, found {len(closure_loads)}"
-        )
-    store_off = closure_loads[0] + 8
-    store_w = word(store_off)
-    if (store_w & 0xFFC003FF) == 0xA90003E1 and ((store_w >> 15) & 0x7F) < 64:
-        # stp x1, x?, [sp, #closure_slot]
-        closure_slot = ((store_w >> 15) & 0x7F) * 8
-    elif (sp_st := _sp_slot(store_w, 0xF90003E0)) is not None and sp_st[0] == 1:
-        closure_slot = sp_st[1]
-    else:
-        raise RuntimeError(
-            f"waitInBackground: expected closure store of x1 to [sp, #slot] at {hex(VM_BASE + store_off)}, got {hex(store_w)}"
-        )
-    has_initial_flush = False
-    for o in range(store_off + 8, tick_call - 8, 4):
-        sp_add = _decode_sp_add(data, o)
-        if sp_add is None or sp_add[1] != 26 or sp_add[2] != closure_slot:
-            continue
-        blr_off = o + sp_add[0]
-        if blr_off >= tick_call - 8:
-            continue
-        w_blr = word(blr_off)
-        if (w_blr & 0xFFFFFC1F) != 0xD63F0000:
-            continue
-        fn_reg = (w_blr >> 5) & 0x1F
-        if _sp_slot(word(o - 4), 0xF94003E0) == (fn_reg, closure_slot):
-            has_initial_flush = True
-            break
-    if not has_initial_flush:
-        raise RuntimeError(
-            f"waitInBackground: missing initial closure flush (`ldr xR,[sp,#{hex(closure_slot)}]; add x26,sp,#{hex(closure_slot)}; blr xR`) before time.NewTicker"
-        )
-
-    def _movz_movk_x(reg: int, val: int) -> bytes:
-        if not (0 <= val <= 0xFFFFFFFF):
-            raise ValueError(f"32-bit immediate out of range: {hex(val)}")
-        lo, hi = val & 0xFFFF, (val >> 16) & 0xFFFF
-        return struct.pack(
-            "<II",
-            0xD2800000 | (lo << 5) | reg,
-            0xF2A00000 | (hi << 5) | reg,
-        )
-
-    imm_off = tick_call - 8
-    orig_1s = _movz_movk_x(0, TASK_LOG_POLL_STOCK_NS)
-    patched_4s = _movz_movk_x(0, TASK_LOG_POLL_PATCHED_NS)
-    if bytes(data[imm_off : imm_off + 8]) not in (orig_1s, patched_4s):
-        raise RuntimeError(
-            f"waitInBackground: expected 1s (or 4s patched) ticker immediate before NewTicker at {hex(VM_BASE + imm_off)}, "
-            f"got {bytes(data[imm_off : imm_off + 8]).hex()}"
-        )
-    assert_unreachable(data, wib_bounds, (imm_off, tick_call + 4), "waitInBackground ticker immediate")
-
-    # Confirm notification-timeout seconds->ns conversion (1e9 in another register + mul) stays untouched after tick_call.
-    notify_mult_found = any(
-        (word(o) & 0xFFFFFFE0) == 0xD2994000
-        and (reg := word(o) & 0x1F) != 0
-        and word(o + 4) == (0xF2A77340 | reg)
-        and (word(o + 8) & 0xFFFFFC00) == (0x9B007C00 | (reg << 16))  # mul xD, xN, x<reg>
-        for o in range(tick_call + 4, wib_bounds[1] - 8, 4)
-    )
-    if not notify_mult_found:
-        raise RuntimeError("waitInBackground: expected separate notification-timeout 1e9 multiplier after time.NewTicker")
-
-    # 2. Verify handlers.truncateTaskLogOutput ABI: func(s string [x0, x1], maxBytes int [x2]) string [x0, x1].
-    trunc_start, trunc_end = trunc_bounds
-    if trunc_end - trunc_start < 0x40:
-        raise RuntimeError("truncateTaskLogOutput is unexpectedly short")
-    if word(trunc_start) != 0xF9400B90:  # ldr x16, [x28, #0x10]
-        raise RuntimeError("truncateTaskLogOutput no longer opens with its Go stack check")
-    max_le_zero_offs = [
-        o
-        for o in range(trunc_start, min(trunc_end - 4, trunc_start + 0x34), 4)
-        if word(o) == 0xF100005F and (word(o + 4) & 0xFF00001F) == 0x5400000D  # cmp x2, #0; b.le
-    ]
-    len_gt_max_offs = [
-        o
-        for o in range(trunc_start, min(trunc_end - 4, trunc_start + 0x38), 4)
-        if word(o) == 0xEB02003F and (word(o + 4) & 0xFF00001F) == 0x5400000C  # cmp x1, x2; b.gt
-    ]
-    if not (max_le_zero_offs and len_gt_max_offs and max_le_zero_offs[0] < len_gt_max_offs[0]):
-        raise RuntimeError("truncateTaskLogOutput signature checks (cmp x2,#0; cmp x1,x2) changed")
-    if not _calls_to(data, trunc_bounds, to_utf8_fn):
-        raise RuntimeError("truncateTaskLogOutput no longer calls ToValidUTF8StringWithReplacement")
-    trunc_marker = b"<truncated %d bytes>\n"
-    has_marker = any(
-        (va := _adrp_add_at(data, o, 0)) is not None
-        and 0 <= va - VM_BASE <= len(data) - len(trunc_marker)
-        and bytes(data[va - VM_BASE : va - VM_BASE + len(trunc_marker)]) == trunc_marker
-        for o in range(trunc_start, trunc_end - 4, 4)
-    )
-    if not has_marker:
-        raise RuntimeError("truncateTaskLogOutput no longer references '<truncated %d bytes>\\n'")
-
-    # 3. Locate and verify the 8-byte non-pclntab executable trampoline in [moduledata.maxpc, moduledata.etext).
-    cave_off = _go_text_end_cave(data, 8)
-    cave_va = VM_BASE + cave_off
-    orr_x2_256k = 0xB26E03E2  # orr x2, xzr, #0x40000 (256 KiB)
-    cave_patched = struct.pack("<I", orr_x2_256k) + encode_b(cave_va + 4, VM_BASE + trunc_start)
-    if branch_target(struct.unpack_from("<I", cave_patched, 4)[0], cave_off + 4) != trunc_start:
-        raise RuntimeError("Internal branch verification failed for truncateTaskLogOutput trampoline")
-    if bytes(data[cave_off : cave_off + 8]) not in (bytes(8), cave_patched):
-        raise RuntimeError(
-            f"Go-end cave at {hex(cave_va)} is not zero-filled: {bytes(data[cave_off : cave_off + 8]).hex()}"
-        )
-
-    # 4. Verify waitInBackground.func1's ToValidUTF8StringWithReplacement call site and surrounding ABI.
-    flush_calls = [
-        o
-        for o in range(flush_bounds[0], flush_bounds[1], 4)
-        if (word(o) >> 26) == 0x25 and branch_target(word(o), o) in (to_utf8_fn, cave_off)
-    ]
-    if len(flush_calls) != 1:
-        raise RuntimeError(
-            f"waitInBackground.func1: expected 1 ToValidUTF8/trampoline call, found {len(flush_calls)}"
-        )
-    call_off = flush_calls[0]
-    call_va = VM_BASE + call_off
-    if call_off < flush_bounds[0] + 8 or call_off + 48 > flush_bounds[1]:
-        raise RuntimeError("waitInBackground.func1: call site outside expected body bounds")
-
-    ldr0 = _sp_slot(word(call_off - 8), 0xF94003E0)
-    ldr1 = _sp_slot(word(call_off - 4), 0xF94003E0)
-    if ldr0 is None or ldr0[0] != 0 or ldr1 is None or ldr1[0] != 1:
-        raise RuntimeError("waitInBackground.func1: expected `ldr x0, [sp,#]; ldr x1, [sp,#]` before UTF-8 call")
-    for post_off in (call_off + 4, call_off + 8):
-        pw = word(post_off)
-        if (pw & 0xFFC00000) != 0xF9400000 or (pw & 0x1F) in (0, 1):
-            raise RuntimeError(
-                f"waitInBackground.func1: unexpected instruction at {hex(VM_BASE + post_off)} ({hex(pw)}) before LogProgress args"
-            )
-    if (
-        word(call_off + 12) != 0xAA0003E3  # mov x3, x0
-        or word(call_off + 16) != 0xAA0103E4  # mov x4, x1
-        or word(call_off + 20) != 0xB24003E5  # orr x5, xzr, #0x1 (overwrite=true)
-    ):
-        raise RuntimeError("waitInBackground.func1: LogProgress argument marshaling after UTF-8 call changed")
-    if not any((word(o) & 0xFFFFFC1F) == 0xD63F0000 for o in range(call_off + 24, call_off + 48, 4)):
-        raise RuntimeError("waitInBackground.func1: missing LogProgress interface blr after UTF-8 call")
-    assert_unreachable(data, flush_bounds, (call_off - 4, call_off + 4), "waitInBackground.func1 UTF-8 call")
-    for fn_label, fn_bounds in (
-        ("waitInBackground.func1", flush_bounds),
-        ("waitInBackground", wib_bounds),
-        ("truncateTaskLogOutput", trunc_bounds),
-    ):
-        assert_unreachable(
-            data,
-            fn_bounds,
-            (cave_off, cave_off + 8),
-            f"{fn_label} -> Go-end cave",
-            ignore=(call_off,) if fn_bounds == flush_bounds else (),
-        )
-
-    call_orig = encode_bl(call_va, VM_BASE + to_utf8_fn)
-    call_patched = encode_bl(call_va, cave_va)
-    if bytes(data[call_off : call_off + 4]) not in (call_orig, call_patched):
-        raise RuntimeError(
-            f"waitInBackground.func1: unexpected instruction at {hex(call_va)}: {bytes(data[call_off : call_off + 4]).hex()}"
-        )
-
-    return (
-        PatchSite(
-            domain="task-log-io",
-            name="tools.(*runningCommand).waitInBackground -> poll background task log every 4s instead of 1s",
-            va=VM_BASE + imm_off,
-            offset=imm_off,
-            original=orig_1s,
-            patched=patched_4s,
-        ),
-        PatchSite(
-            domain="task-log-io",
-            name="tools.(*runningCommand).waitInBackground.func1 -> cap progress log via truncateTaskLogOutput (256 KiB tail)",
-            va=call_va,
-            offset=call_off,
-            original=call_orig,
-            patched=call_patched,
-        ),
-        PatchSite(
-            domain="task-log-io",
-            name="__text Go-end fill -> truncateTaskLogOutput(cur, 256 KiB) trampoline for waitInBackground.func1",
-            va=cave_va,
-            offset=cave_off,
-            original=bytes(8),
-            patched=cave_patched,
         ),
     )
 

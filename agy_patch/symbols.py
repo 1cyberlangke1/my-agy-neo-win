@@ -93,6 +93,8 @@ TARGET_SYMBOLS: dict[str, str] = {
     "halloweenInit0": "google3/third_party/jetski/cli/theme/halloween/halloween.init.0",
     "halloweenRunningLight": "google3/third_party/jetski/cli/theme/halloween/halloween.halloween.RunningLight",
     "halloweenPaint": "google3/third_party/jetski/cli/theme/halloween/halloween.paint",
+    "halloweenRenderLogoWith": "google3/third_party/jetski/cli/theme/halloween/halloween.renderLogoWith",
+    "isAsyncSafePoint": "runtime.isAsyncSafePoint",
     "setToolResultRoleToUser": "google3/third_party/jetski/language_server/code_assist_client/codeassistclient.setToolResultRoleToUser",
     "ccpaGenerate": "google3/third_party/jetski/language_server/modelapiccpa/modelapiccpa.(*Client).Generate",
     "keepAlivePings": "google3/third_party/jetski/language_server/modelapiccpa/modelapiccpa.keepAlivePings",
@@ -116,11 +118,6 @@ TARGET_SYMBOLS: dict[str, str] = {
     "workEfficientlyShouldInclude": "google3/third_party/jetski/cortex/mixins/mixins.(*WorkEfficientlySection).ShouldInclude",
     "workEfficientlyReminderHook": "google3/third_party/jetski/cortex/core/prehooks/prehooks.newWorkEfficientlyReminderHook.func1",
     "populatePlatformModels": "google3/third_party/jetski/cortex/cortex.(*CascadeManager).populatePlatformModels",
-    "waitInBackground": "google3/third_party/oneharness/internal/tools/tools.(*runningCommand).waitInBackground",
-    "waitInBackgroundFlush": "google3/third_party/oneharness/internal/tools/tools.(*runningCommand).waitInBackground.func1",
-    "timeNewTicker": "time.NewTicker",
-    "toValidUTF8": "google3/third_party/oneharness/internal/goutils/goutils.ToValidUTF8StringWithReplacement",
-    "truncateTaskLogOutput": "google3/third_party/jetski/cortex/handlers/handlers.truncateTaskLogOutput",
 }
 
 # Version-variant symbols:

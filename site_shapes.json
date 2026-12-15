@@ -5,9 +5,6 @@
  "TrajectoryChatConverter.getMaxTokensForStep -> disable 64K USER_INPUT clamp": [
   "6e33c558093fb377"
  ],
- "__text Go-end fill -> truncateTaskLogOutput(cur, 256 KiB) trampoline for waitInBackground.func1": [
-  "ca08ea5bca49cc18"
- ],
  "agent_monitoring.isMonitorEnabled -> false (disable embedded and Mendel pre-tool monitors)": [
   "158c93c1f94e4f79"
  ],
@@ -55,6 +52,21 @@
  "halloween.paint -> the breathing star's frames, the Gemini band, the long-turn colors, the pending line's verbs, and the tool marks": [
   "28119556bb8e78ec",
   "4e9616ff532eb62c"
+ ],
+ "halloween.renderLogoWith -> AutoCompactOverrideSpec leaf: return \"512K\" when env override is unset": [
+  "3c1bc4246a32eb77"
+ ],
+ "halloween.renderLogoWith -> adaptive light/dark code-theme & markdown-cache leaves": [
+  "1905d21c6db92f8e"
+ ],
+ "halloween.renderLogoWith -> elapsedSuffix's two detours and effort matcher": [
+  "ab3e6d77dd011bd8"
+ ],
+ "halloween.renderLogoWith -> pendingLineLayout's leaf: a blank row above the line, under any decoration": [
+  "714daae5516458ea"
+ ],
+ "halloween.renderLogoWith -> runningLightAt's leaf: seconds into the turn -> a color from blue through purple to rose": [
+  "dcadb72dca041846"
  ],
  "jetbox_summaries_store.(*Store).InterruptedConversationIDs -> return nil slice (disable cross-process restart auto-resume)": [
   "b4201b5ad27f77f8"
@@ -650,12 +662,6 @@
   "084fd15277ddc00b",
   "9b9589c68a088d38",
   "59870463e3950cb6"
- ],
- "tools.(*runningCommand).waitInBackground -> poll background task log every 4s instead of 1s": [
-  "bc3e3cf87b746fe2"
- ],
- "tools.(*runningCommand).waitInBackground.func1 -> cap progress log via truncateTaskLogOutput (256 KiB tail)": [
-  "c9ecc984c52e940d"
  ],
  "types.init -> terminal palette[+0x020] (Spinner & TUI Selector) nil (Primary Fg)": [
   "8b4cd2851f0fad67",

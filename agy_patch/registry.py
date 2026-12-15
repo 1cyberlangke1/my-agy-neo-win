@@ -12,7 +12,6 @@ from .cortex import (
     _resolve_monitor_sites,
     _resolve_prompt_template_sites,
     _resolve_subagent_model_sites,
-    _resolve_task_log_io_sites,
     _resolve_work_efficiently_sites,
 )
 from .keepalive import _resolve_keepalive_sites
@@ -55,6 +54,7 @@ GROUP_SPECS: tuple[GroupSpec, ...] = (
             "getMaxTokensForStep",
             "stepToMessage",
             "autoCompactOverrideSpec",
+            "halloweenRenderLogoWith",
             "osGetenv",
             "stringsTrimSpace",
         ),
@@ -75,13 +75,6 @@ GROUP_SPECS: tuple[GroupSpec, ...] = (
         any_of=(),
         needs=None,
         resolve=lambda data, funcs, out, ver, strict: _resolve_auto_resume_sites(data, funcs),
-    ),
-    GroupSpec(
-        name="task-log-io",
-        required=("waitInBackground", "waitInBackgroundFlush", "timeNewTicker", "toValidUTF8", "truncateTaskLogOutput"),
-        any_of=(),
-        needs=None,
-        resolve=lambda data, funcs, out, ver, strict: _resolve_task_log_io_sites(data, funcs),
     ),
     GroupSpec(
         name="palette-typography",
@@ -149,6 +142,7 @@ GROUP_SPECS: tuple[GroupSpec, ...] = (
         name="spinner",
         required=(
             "halloweenInit0", "themeRegister", "halloweenInit", "halloweenRunningLight", "halloweenPaint",
+            "halloweenRenderLogoWith", "isAsyncSafePoint",
             "renderPendingLight", "themerenderRunningLight", "themeRunningLightAt", "lipglossColor",
             "refreshActivityLabel", "concatstring2", "populateLayout", "pendingDecoration",
             "concatstring3", "runningLightWindow",
@@ -162,7 +156,7 @@ GROUP_SPECS: tuple[GroupSpec, ...] = (
         required=(
             "refreshActivityLabel", "activityCandidate", "compactingLabel", "fmtDuration",
             "agentStateLabel", "timeSub", "timeSince", "convTstring", "convT64", "stringsRepeat",
-            "halloweenPaint", "messageListViewportHeight", "managerStore", "currentModelLabel",
+            "halloweenPaint", "halloweenRenderLogoWith", "messageListViewportHeight", "managerStore", "currentModelLabel",
         ),
         any_of=(("pendingLineLayout", "pendingLineView"),),
         needs=None,
@@ -199,7 +193,7 @@ GROUP_SPECS: tuple[GroupSpec, ...] = (
     GroupSpec(
         name="code-theme",
         required=(
-            "halloweenInit", "codeBlockRender", "quickHighlight", "highlightCode",
+            "halloweenInit", "halloweenRenderLogoWith", "codeBlockRender", "quickHighlight", "highlightCode",
             "sharedStyles", "newMarkdownInputs", "markdownCacheRender",
         ),
         any_of=(),
@@ -304,7 +298,6 @@ def resolve_patch_sites(data: bytes | bytearray, version: str, strict: bool = Fa
         *out["context-window"],
         *out["auto-update"],
         *out["auto-resume"],
-        *out["task-log-io"],
         *cot_step_sites,
         *pal_pre,
         out["statusline-refresh"],
