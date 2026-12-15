@@ -317,12 +317,18 @@ The `cache-keepalive` group patches the native engine directly so no external HT
 - **`subagent-models` (`1` site, `4` bytes, `agy_patch/cortex.py`)**:
   - `cortex.(*CascadeManager).populatePlatformModels` (`v1.5.19: 0x102587b40`, `v1.5.18: 0x102561670`, `4B`): replaces `tbz w1, #0, false_branch` right after `runtime.mapaccess2_faststr(..., "enable-subagent-dropdown-models")` with `b true_branch` (`ldr x0, [sp, #0x50]; bl modelutils.SubagentModelsFromAvailableModels`). Both stock call PCs remain untouched (§5.5), and `SubagentModelsFromAvailableModels` always receives the full `*FetchAvailableModelsResponse`, unlocking explicit dropdown models (e.g. `Gemini 4 Neon (XHigh)` / `gemini-4-neon-xhigh`) for `invoke_subagent`, `agent.md`, and `run_workflow` under Google OAuth.
 
-### 4.11 `task-log-io` (3 sites, 20 bytes, `v1.5.30+`)
+### 4.11 `task-log-io` (Retired, `v1.5.30` only)
+
+In `v1.5.31`, Google replaced the per-second full-file rewrite in `waitInBackground.func1` with `(*taskLogWriter).flush`, which appends only newly arrived complete UTF-8 output incrementally and backs off on persistent write errors (capping its failed-write retry buffer at 256 KiB). The `task-log-io` group was therefore retired on `v1.5.31+`. The notes below record the `v1.5.30` design.
 
 In stock `v1.5.30`, the legacy Cortex handler (`handlers.(*RunCommandHandler).runTaskListeners.func7`) caps live command progress logs via `handlers.truncateTaskLogOutput(output, 256 KiB)`, whereas the active CLI OneHarness path (`tools.(*runningCommand).waitInBackground` and `.func1`) polls every `1s` and rewrites the entire accumulated output buffer via `LogProgress(ctx, full, overwrite=true)` whenever any byte changes.
 
 - **4-second periodic poll (`waitInBackground`, `8B` at `0x10246ebbc`)**: replaces the `1s` (`0x3b9aca00`) `movz`/`movk` pair immediately before `bl time.NewTicker` with `4s` (`0xee6b2800`, fitting in 32 bits). The adjacent `1e9` multiplier for `NotificationTimeoutSeconds` (`x4`) and the immediate flushes on start, normal completion, and cancellation stay unchanged.
 - **256 KiB tail truncation (`waitInBackground.func1`, `4B` at `0x10247fd7c` + `8B` trampoline at `0x1043f28f4`)**: keeps the exact stock Go call-site PC (`bl goutils.ToValidUTF8StringWithReplacement`) and points it to an 8-byte trampoline (`orr x2, xzr, #0x40000; b handlers.truncateTaskLogOutput`) placed in the Go linker's all-zero alignment fill `[moduledata.maxpc, moduledata.etext)` inside `__TEXT,__text`. Because `x30` stays at `waitInBackground.func1`'s exact stock return PC (`0x10247fd80`) and `sp` is unchanged, `truncateTaskLogOutput` runs with intact Go stack maps (`morestack` and GC), and because the trampoline sits at `>= moduledata.maxpc`, `runtime.findfunc` returns invalid so Go async preemption cannot stop inside it. Shared `(*taskImpl).LogProgress` and final command output persistence (`steps/<n>/output.txt`) are untouched.
+
+### 4.12 Shared executable leaf cave (`v1.5.31+`, `agy_patch/caves.py`)
+
+Through `v1.5.30`, the five zero-call executable leaf regions (`context-window` #7e, `code-theme` #58b, `spinner` #49h and #49k, and `pending-line` #50i, `960` bytes total) sat in the `__TEXT` tail fill after `__eh_frame`. In `v1.5.31`, `__TEXT` grew past `190 MiB` (`0xbe8c000`), pushing the tail fill to `128.07 MiB` from `chroma/v2/quick.Highlight` (`0x03e78a60`), past ARM64's signed `+-128 MiB` `b`/`bl` limit. All five leaf regions now share dead `halloween.renderLogoWith` (`2,128` bytes inside `__TEXT,__text`, `2` to `6 MiB` from every caller). To preserve the non-preemptible guarantee of the old tail cave (§5.5), the `spinner` group verifies `runtime.isAsyncSafePoint`'s `ldrb wR, [xM, #0x29]; tbnz wR, #2, ...` check and sets `abi.FuncFlagAsm` (`0x04`) on `halloween.renderLogoWith`'s `_func.flag` byte in `__TEXT,__lrodata_gopcln`, so Go async preemption never stops inside the cave.
 
 ---
 
