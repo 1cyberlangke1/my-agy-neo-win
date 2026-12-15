@@ -30,6 +30,7 @@ $env:AGY_PROBE_DUMP=<dir>; python -u -X utf8 win\probe_agy_win.py live [--ka-wai
 | v1.5.27 | 已适配 | 上游新增 `auto_resume_disable`(关跨进程自动恢复) → 178 站点; pending/site53/site54 定位全部动态化; 折叠块 header 修复 |
 | v1.5.30 (含上游 v1.5.28) | 已适配 | 180 站点(含 Site#15 statusline 15s 空闲刷新); 符号搬迁 + switch/anchor 漂移; statusline 脚本整份同步 v1.5.30 字段; 模板 v1.5.30 5/5 |
 | v1.5.30 + 上游 `6ecc8f3` | 已适配 | 新增 `task-log-io` 语义域 → **183 站点**: 后台任务进度日志 1s→4s + 256KiB 尾巴 |
+| v1.5.31 | 已适配 | 上游 `bc128ff` 退役 `task-log-io`(改 `(*taskLogWriter).flush` 增量写) → **181 站点**; 重定位静态锚点 + keepalive hook/写槽 + spinner 帧表; 模板 v1.5.31 5/5; blocked_keep 43/43; live 全绿 |
 
 ## v1.5.19 的 3 个新语义域(仍在生效)
 
@@ -232,3 +233,29 @@ maybeConvertTabs -> strings.Replace -> strings.Count。日志
 **验证**：--probe 183/183；二次 apply 无写入(SHA 不变)；粘图 live=True panic=False
 且渲染出 `📎 1 media attached (clipboard, 1.1 MB, image/png)`；live 全绿；新增
 `probe_agy_win.py live --image-paste` 作为常驻回归(会覆盖剪贴板，默认关闭)。
+
+## v1.5.31 重适配(2026-12, 上游 `bc128ff`)
+
+上游同步:
+- `task-log-io` 退役(上游 `(*taskLogWriter).flush` 增量追加), Windows 删掉对应站点/resolver/
+  live 探针 task-log 相 → **181 站点**(184 - 3)。
+- keepalive 写槽改为按 `.data` VirtualSize 页尾动态定位(`find_keepalive_data_slots`);
+  `_HOOKS` 四个 ping 偏移 +1; `keepalive_preserve_full_prompt_prefix` 锚点换新;
+  `.agi49h` magic 搜限段内(stock 数据含 `KSX1` 字面量, 避免误判已补丁)。
+- 静态站点更新 6 处: `cot_no_two_space_indent` / `render_user_prompt_no_rule_25` /
+  `pending_frame_single_space_49i` 的 `verify_after` 新 call/lea 编码;
+  `halloween_no_theme_register_49d` 的 call 编码; `step_to_message_user_input_unlimited_7d`
+  新偏移 `0x96a`; `subagentModelsGate_bypass` 新 gate `7470→eb76` @`0x207`。
+- spinner `#49c`(上游 49c): Go 链接器把 8 个 braille 帧字面量逆序打包, 改为按 .data 里 8 个
+  `(ptr,len=4)` 帧表元素按内容匹配, 不再找连续 `SPINNER_STOCK` 串。
+- 形状指纹: `--accept-shapes` 追加 30 个新形状(共 181 站点)。
+
+验证:
+- `--probe` 181/181; stock/沙箱 apply → 二次 apply 幂等(SHA 不变, 181 skip/0 write) →
+  revert 与 stock SHA256 逐字节一致 → `--version` 1.5.31 exit0。
+- 提示词模板 `probe` stock 5/5 → apply patched 5/5。
+- `blocked_keep` probe 3/3 → `verify_blocked_keep_win.py --patched` **43/43 PASS**。
+- `probe_agy_win.py live`(已移除 `--skip-task-log`): `ok: SessionId, keepalive(state=1,left=12),
+  512K auto-compact, DEC 2031 (237->254 + light code), /thinking off|on orthogonal`;
+  TUI 启动冒烟通过。
+- `win/tests` 单元测试更新默认 stock 路径为 1.5.31 并全绿。

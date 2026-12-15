@@ -1,6 +1,6 @@
 """遥测关断站点: 配置完整 + 符号能定位 + 当前字节在 stock/patched 两态之一。
 
-Input: 环境变量 AGY_STOCK_BINARY(或 releases/1.5.30/unpacked/antigravity) 指向 stock 二进制。
+Input: 环境变量 AGY_STOCK_BINARY(或 releases/1.5.31/unpacked/antigravity) 指向 stock 二进制。
 Output: unittest 结果。
 Expected: 只读; 无二进制时 skip。
 """
@@ -14,7 +14,7 @@ WIN = Path(__file__).resolve().parents[1]
 ROOT = WIN.parent
 sys.path.insert(0, str(WIN))
 
-STOCK = Path(os.environ.get("AGY_STOCK_BINARY", ROOT / "releases/1.5.30/unpacked/antigravity"))
+STOCK = Path(os.environ.get("AGY_STOCK_BINARY", ROOT / "releases/1.5.31/unpacked/antigravity"))
 STOCK_ENTRY = bytes.fromhex("4c8d6424d8")   # lea r12,[rsp-0x28]
 PATCH_ENTRY = bytes.fromhex("31c090c3")      # xor eax,eax; nop; ret
 SITE_ID = "telemetry_clearcut_off"
@@ -55,7 +55,7 @@ class TelemetrySiteBinaryTests(unittest.TestCase):
 
     def test_entry_is_stock_or_patched(self):
         off = self.funcs["clearcut.(*Client).Log"][0]
-        head = self.data[off:off + 4]
+        head = self.data[off:off + len(STOCK_ENTRY)]
         self.assertIn(head, (STOCK_ENTRY, PATCH_ENTRY))
 
     def test_anchor_after_patch_is_stable(self):

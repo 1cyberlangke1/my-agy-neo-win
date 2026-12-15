@@ -16,9 +16,8 @@ for _p in (str(_WIN), str(_REPO)):
         sys.path.insert(0, _p)
 
 from .base import (
-    KEEPALIVE_G_HASH_RVA,
-    KEEPALIVE_G_VAL_RVA,
     PatchError,
+    find_keepalive_data_slots,
     _BSL_FIELD_READ_DELTA,
     _BSL_FIELD_READ_STOCK,
     _BSL_HOOK_DELTA,
@@ -52,6 +51,15 @@ from .base import (
     _go_struct_type,
     _go_types_base,
 )
+def _leaf_magic_offset(data: bytes, magic: bytes) -> int:
+    """在 .agi49h 追加段内找 magic。input=PE字节+magic; output=文件偏移或-1; 预期=stock 无段返回-1, 防止误命中原数据。"""
+    secs = pe_backend.parse_pe_sections(data)
+    leaf = next((s for s in secs if s.name == ".agi49h"), None)
+    if leaf is None:
+        return -1
+    return data.find(magic, leaf.raw_ptr, leaf.raw_ptr + leaf.raw_size)
+
+
 def _resolve_keepalive(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tuple[dict, int, bytes]]:
     """cache-keepalive 组: 把原生 keepalive 遥测暴露到 types.StatusLineData.CacheKeepalive。
 
@@ -66,6 +74,7 @@ def _resolve_keepalive(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[t
         raise PatchError(f"cache-keepalive 缺少符号: {missing}")
 
     types_base = _go_types_base(data, secs, funcs)
+    hash_rva, _val_rva = find_keepalive_data_slots(data)
     _, sl_size, sl_ptrb, sl_fields = _go_struct_type(data, secs, b"*types.StatusLineData", types_base)
     _ka_desc, _ka_size, _, ka_fields = _go_struct_type(data, secs, b"*modelapiccpa.keepAlive", types_base)
     ka_map = {nm: off for _, nm, _, off, _ in ka_fields}
@@ -126,7 +135,7 @@ def _resolve_keepalive(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[t
     blk.jcc("ne", "w_h")
     blk.raw(b"\xb8\x01\x00\x00\x00")               # mov eax,1(0 哈希换成 1, 与上游一致)
     blk.label("w_h")
-    blk.lea(10, KEEPALIVE_G_HASH_RVA)              # lea r10,[rip+g_hash]
+    blk.lea(10, hash_rva)                          # lea r10,[rip+g_hash]
     blk.raw(b"\x85\xc9")                           # test ecx,ecx
     blk.jcc("e", "w_clear")
     blk.raw(b"\x48\x85\xff")                       # test rdi,rdi
@@ -209,7 +218,7 @@ def _resolve_keepalive(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[t
     blk.jcc("ne", "sl_h")
     blk.raw(b"\xbb\x01\x00\x00\x00")               # mov ebx,1
     blk.label("sl_h")
-    blk.lea(10, KEEPALIVE_G_HASH_RVA)
+    blk.lea(10, hash_rva)
     blk.raw(b"\x41\x8b\x4a\x04")                   # mov ecx,[r10+4]
     blk.raw(b"\x85\xc9")                           # test ecx,ecx
     blk.jcc("e", "sl_claim")
@@ -516,6 +525,7 @@ def _resolve_keepalive_gateway_models(data: bytes, funcs: dict[str, tuple[int, i
     """
     secs = pe_backend.parse_pe_sections(data)
     rva = lambda fo: pe_backend.file_off_to_rva(secs, fo)
+    _, val_rva = find_keepalive_data_slots(data)
     for sym in ("buildResponseFromAdminModelList", "keepAlivesBeforeRequest", "keepAlivesStopLocked"):
         if sym not in funcs:
             raise PatchError(f"[#3a2] 缺少符号 {sym}")
@@ -554,7 +564,7 @@ def _resolve_keepalive_gateway_models(data: bytes, funcs: dict[str, tuple[int, i
     guard_len = len(build_guard(0, 0, 0))
     hits = [k for k in range(brq_lo, brq_hi - len(hdr)) if bytes(data[k:k + len(hdr)]) == hdr]
     # v1.5.21 起桩搬进 .agi49h(追加在文件尾), 不再在 .text 里 -> 从 .text 起搜到 EOF
-    magic_at = data.find(_KGM_MAGIC, ts.raw_ptr)
+    magic_at = _leaf_magic_offset(data, _KGM_MAGIC)
     if hits:
         if len(hits) != 1:
             raise PatchError(f"[#3a2] maxPings 守卫 {len(hits)} 处")
@@ -594,14 +604,14 @@ def _resolve_keepalive_gateway_models(data: bytes, funcs: dict[str, tuple[int, i
         c += bytes([0x74, 0x08])                                 # je miss(0x0c)
         c += bytes.fromhex("488b30")                             # mov rsi,[rax]
         c += b"\xe9" + struct.pack("<i", hit_cont_rva - (cave_rva + 0x0C))
-        c += bytes.fromhex("488d05") + struct.pack("<i", KEEPALIVE_G_VAL_RVA - (cave_rva + 0x13))
+        c += bytes.fromhex("488d05") + struct.pack("<i", val_rva - (cave_rva + 0x13))
         c += bytes.fromhex("48c70000000000")                     # mov qword [rax],0
         c += bytes.fromhex("c9c3")                               # leave; ret
         return bytes(c)
 
     miss_len = len(build_miss(0, 0))
     # v1.5.21 起桩在 .agi49h(文件尾), 同 #3a2: 从 .text 起搜到 EOF
-    smagic = data.find(_KSX_MAGIC, ts.raw_ptr)
+    smagic = _leaf_magic_offset(data, _KSX_MAGIC)
     if smagic >= 0:
         cave_fo = smagic - miss_len
         cave_rva = rva(cave_fo)

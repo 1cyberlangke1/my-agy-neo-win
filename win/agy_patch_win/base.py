@@ -2,6 +2,7 @@ from __future__ import annotations
 import hashlib
 import json
 import pathlib
+import re
 import struct
 import sys
 import patch_agy
@@ -55,8 +56,8 @@ __all__ = [
     "_find_exec_cave",
     "_find_indexed_color_type",
     "_S53_BLOCK_STOCK",
-    "KEEPALIVE_G_HASH_RVA",
-    "KEEPALIVE_G_VAL_RVA",
+    "find_dead_data_slot",
+    "find_keepalive_data_slots",
     "_GO_WALL_TO_INTERNAL",
     "_GO_UNIX_TO_INTERNAL",
     "_KP_BODY_OFF",
@@ -424,6 +425,10 @@ def find_polarity_slot(data: bytes) -> tuple[int, int]:
     raise PatchError("未找到 halloween 两相邻 14 行死表(极性槽)")
 
 
+_RIP_REF_RE = re.compile(rb"[\x48\x4c][\x89\x8a-\x8d][\x05\x0d\x15\x1d\x25\x2d\x35\x3d]")
+_DEAD_SLOT_CACHE: dict[int, tuple[bytes, tuple[int | None, int]]] = {}
+
+
 def find_dead_data_slot(data: bytes) -> tuple[int | None, int]:
     """定位真正的死区字节: .data VirtualSize 之后、页对齐之前的零填充。
     input=PE 字节; output=(文件偏移或 None, VA)。
@@ -431,6 +436,9 @@ def find_dead_data_slot(data: bytes) -> tuple[int | None, int]:
          位于 .data 最后一个已提交页内且加载时为零 => 运行时可安全写入, 不改任何可观测语义。
     设计依据=macOS 用"死表 cap MSB"只因该表死后无引用; Windows 等价物需同样"无引用"。
     """
+    cached = _DEAD_SLOT_CACHE.get(id(data))
+    if cached is not None and cached[0] is data:
+        return cached[1]
     secs = pe_backend.parse_pe_sections(data)
     IB = 0x140000000
     data_sec = next((s for s in secs if s.name == ".data"), None)
@@ -451,15 +459,39 @@ def find_dead_data_slot(data: bytes) -> tuple[int | None, int]:
     text = next((s for s in secs if s.name == ".text"), None)
     if text is not None:
         lo, hi = text.raw_ptr, text.raw_ptr + text.raw_size
-        for i in range(lo, hi - 7):
-            if data[i] in (0x48, 0x4C) and data[i + 1] in (0x8D, 0x8B, 0x89, 0x8A) and (data[i + 2] & 0xC7) == 0x05:
-                if data[i + 2] == 0x3D:  # lea rdi = #21 的活字节指针
-                    continue
-                insn_va = IB + text.va + (i - text.raw_ptr)
-                tgt = insn_va + 7 + struct.unpack_from("<i", data, i + 3)[0]
-                if tgt == slot_va:
-                    raise PatchError(f"死区 {hex(slot_va)} 被指令 @{hex(insn_va)} 引用, 不可用")
-    return pe_backend.rva_to_file_off(secs, slot_va - IB), slot_va
+        for m in _RIP_REF_RE.finditer(data, lo, hi - 7):
+            i = m.start()
+            if data[i + 2] == 0x3D:  # lea rdi = #21 的活字节指针
+                continue
+            insn_va = IB + text.va + (i - text.raw_ptr)
+            tgt = insn_va + 7 + struct.unpack_from("<i", data, i + 3)[0]
+            if tgt == slot_va:
+                raise PatchError(f"死区 {hex(slot_va)} 被指令 @{hex(insn_va)} 引用, 不可用")
+    result = (pe_backend.rva_to_file_off(secs, slot_va - IB), slot_va)
+    if len(_DEAD_SLOT_CACHE) >= 8:
+        _DEAD_SLOT_CACHE.clear()
+    _DEAD_SLOT_CACHE[id(data)] = (data, result)
+    return result
+
+
+def find_keepalive_data_slots(data: bytes) -> tuple[int, int]:
+    """定位 keepalive 两个 uint64 写槽(g_hash, g_val)在当前二进制里的 RVA。
+
+    input=PE 字节; output=(g_hash_rva, g_val_rva);
+    预期=落在 .data VirtualSize 页尾零填充死区, 排在 #21/#34 的 1B 槽之后;
+          页尾余量不足或段侵入由 find_dead_data_slot 校验, 版本升级无需改常量。
+    """
+    secs = pe_backend.parse_pe_sections(data)
+    IB = 0x140000000
+    data_sec = next((s for s in secs if s.name == ".data"), None)
+    if data_sec is None:
+        raise PatchError("找不到 .data 段")
+    end = data_sec.va + data_sec.vsize
+    page_end = ((end + 0xFFF) // 0x1000) * 0x1000
+    if page_end - end < 0x20:
+        raise PatchError(f".data 页尾余量不足 0x20B({page_end - end:#x}), keepalive 写槽不可用")
+    _, slot_va = find_dead_data_slot(data)
+    return slot_va - IB + 8, slot_va - IB + 16
 
 # 在 SetTerminalBackground 的 `mov [rax+0x3f],sil; mov [rax+0x48],rdi` 处重定向到 cave:
 # 复现这两条 mov, 再由 sil(1=dark/2=light) 算 237/254 写入 bg_byte(死表 cap MSB), 跳回 +0x160。
@@ -571,8 +603,8 @@ _S53_BLOCK_STOCK = bytes.fromhex(
 # 本组是等价实现: 打包格式、会话亲和规则、四态语义与上游一致, 地址/编码按 x64 重排。
 # ---------------------------------------------------------------------------
 
-KEEPALIVE_G_HASH_RVA = 0xF6D3680  # lo32=轨迹 FNV, hi32=会话 FNV
-KEEPALIVE_G_VAL_RVA = 0xF6D3688   # 打包后的遥测值
+# 写槽由 find_keepalive_data_slots(data) 按当前 .data VirtualSize 页尾动态给出
+# (1.5.31 起 .data 起点漂移, 写死 RVA 会落进只读 .rdata)。
 _GO_WALL_TO_INTERNAL = 0xDD7B17F80
 _GO_UNIX_TO_INTERNAL = 0xE7791F700
 
@@ -588,14 +620,14 @@ _HOOKS = (
     # 结果跳到指令中间, TUI 静默退出。
     ("keepalive_sched_hook", "scheduleNextPingLocked", 0x12C,
      "48894158c9", 1, "48894158c9", 0x131, ""),
-    ("keepalive_ping_failed1", "keepAlivesPing", 0x194,
-     "488b442468", 3, "488b442468", 0x199, ""),
-    ("keepalive_ping_exhausted", "keepAlivesPing", 0x615,
-     "488b9424d0000000", 2, "488b9424d0000000", 0x61D, ""),
-    ("keepalive_ping_failed2", "keepAlivesPing", 0x691,
-     "c644243700", 3, "c644243700", 0x696, ""),
-    ("keepalive_ping_failed3", "keepAlivesPing", 0x6D7,
-     "c644243700", 3, "c644243700", 0x6DC, ""),
+    ("keepalive_ping_failed1", "keepAlivesPing", 0x195,
+     "488b442468", 3, "488b442468", 0x19A, ""),
+    ("keepalive_ping_exhausted", "keepAlivesPing", 0x616,
+     "488b9424d0000000", 2, "488b9424d0000000", 0x61E, ""),
+    ("keepalive_ping_failed2", "keepAlivesPing", 0x692,
+     "c644243700", 3, "c644243700", 0x697, ""),
+    ("keepalive_ping_failed3", "keepAlivesPing", 0x6D8,
+     "c644243700", 3, "c644243700", 0x6DD, ""),
     ("keepalive_stop_hook", "keepAlivesStopLocked", 0x7A,
      "488b4c2440", 0, "488b4c2440", 0x7F, "rax,rbx"),
 )

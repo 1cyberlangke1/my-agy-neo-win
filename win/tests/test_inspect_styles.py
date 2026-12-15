@@ -15,7 +15,7 @@ import unittest
 WIN = Path(__file__).resolve().parents[1]
 ROOT = WIN.parent
 # 默认找本地解包的 stock 二进制; 沙箱验证可给 AGY_STOCK_BINARY 指到临时副本
-STOCK = Path(os.environ.get("AGY_STOCK_BINARY", ROOT / "releases/1.5.30/unpacked/antigravity"))
+STOCK = Path(os.environ.get("AGY_STOCK_BINARY", ROOT / "releases/1.5.31/unpacked/antigravity"))
 
 
 class SymbolDisassemblerTests(unittest.TestCase):
@@ -34,16 +34,19 @@ class SymbolDisassemblerTests(unittest.TestCase):
         self.assertIn("不可用", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
-    @unittest.skipUnless(STOCK.is_file(), "需要本地 agy v1.5.30 stock 二进制")
+    @unittest.skipUnless(STOCK.is_file(), "需要本地 agy v1.5.31 stock 二进制")
     def test_symbol_lookup_and_disassembly(self):
         result = self.symdis(STOCK, "--func", "userInputLoop", "--len", "0x20")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("userInputLoop", result.stdout)
         self.assertRegex(result.stdout, r"\n  \+0x0 0x[0-9a-f]+: [0-9a-f]+ +[a-z]")
 
-    @unittest.skipUnless(STOCK.is_file(), "需要本地 agy v1.5.30 stock 二进制")
+    @unittest.skipUnless(STOCK.is_file(), "需要本地 agy v1.5.31 stock 二进制")
     def test_address_disassembly_names_the_function(self):
-        result = self.symdis(STOCK, "--addr", "0x4bc8d40", "--len", "0x20")
+        sys.path.insert(0, str(WIN))
+        import pe_backend
+        addr = pe_backend.locate_target_functions_pe(STOCK.read_bytes())["userInputLoop"][0]
+        result = self.symdis(STOCK, "--addr", hex(addr), "--len", "0x20")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("userInputLoop", result.stdout)
 

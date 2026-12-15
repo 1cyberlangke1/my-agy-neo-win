@@ -110,7 +110,8 @@
   "897bd5cacc0c0c61",
   "2ca94b16a34dfb79",
   "2f033a7717dd8810",
-  "2256f521498aff4d"
+  "2256f521498aff4d",
+  "d82abfaceabf7f29"
  ],
  "keepalive_gateway_models_guard": [
   "3efc485072d6bb31"
@@ -191,7 +192,8 @@
   "8fd7edd5546f7eaa",
   "140e77478432293f",
   "6a041e62f2940872",
-  "8f67ee289ea8d9b5"
+  "8f67ee289ea8d9b5",
+  "66c58afaa446079f"
  ],
  "pending_ellipsis_fit2": [
   "b0e1f8ea9dceccb0",
@@ -205,7 +207,8 @@
   "e4a6a0577479b2b4",
   "cbb3e01170a3df87",
   "935435d6bdc216a6",
-  "c0fb93030676a3d5"
+  "c0fb93030676a3d5",
+  "1eefee9f18460483"
  ],
  "pending_frame_single_space_49i": [
   "7d07dbcc16f8af36"
@@ -292,7 +295,8 @@
   "0c6f798b382424aa",
   "dce2b80c7dbd3104",
   "a81c5d06d58b3202",
-  "9183d5967190aee6"
+  "9183d5967190aee6",
+  "05931cafa3d1cd10"
  ],
  "site49_spinner_slice": [
   "e4a6a0577479b2b4",
@@ -495,15 +499,6 @@
  "subagentModelsGate_bypass": [
   "668ceb43687e363e"
  ],
- "task_log_cap_256k": [
-  "36c0eb5e7d4d0289"
- ],
- "task_log_cap_256k_stub": [
-  "fc40e40d446068ba"
- ],
- "task_log_ticker_4s": [
-  "fda888e15317e325"
- ],
  "telemetry_clearcut_off": [
   "e4a6a0577479b2b4"
  ],
@@ -530,17 +525,20 @@
   "ef5c6b086735de1e",
   "e00f50e2097db429",
   "25730184fb2b0dcd",
-  "ca92e6672c982e6f"
+  "ca92e6672c982e6f",
+  "e4a6a0577479b2b4"
  ],
  "tool_mark_markBackground_@+0xae": [
   "ce9c74aa62b957a6",
   "0196ed50347f75a0",
   "70cebd9638c7e680",
   "0d48dda7164f0ea5",
-  "7bc5b364aea68343"
+  "7bc5b364aea68343",
+  "e4a6a0577479b2b4"
  ],
  "tool_mark_markMilestone_@+0x3c1": [
-  "7d9c70a80f3edd00"
+  "7d9c70a80f3edd00",
+  "1bbc612de9f8c84a"
  ],
  "tool_mark_markMilestone_@+0x3ee": [
   "e4a6a0577479b2b4",
@@ -553,26 +551,30 @@
   "3892494364bc939d",
   "0216b2cc97e8bbbd",
   "e4a6a0577479b2b4",
-  "1237812b10260db7"
+  "1237812b10260db7",
+  "2aaeba485873a59d"
  ],
  "tool_mark_markRunningDot_@+0xb3": [
   "05f5a2c6978f8689",
   "99638526252096a2",
   "9216282a19b7792b",
   "8d681c97e7ae4f41",
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "55346d5faccee594"
  ],
  "tool_mark_markStatus_@+0x154": [
   "b2de49915f0dce5c",
   "c167b9f973fbe065",
   "ed7dfaa0cb506876",
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "8d8f918a725240c7"
  ],
  "tool_mark_markStatus_@+0xd7": [
   "659ca08a9c9f1189",
   "97ece4bbb38a3685",
   "3dd4e5c2105072e8",
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "6916353b49e565fb"
  ],
  "tool_mark_markStepRow_@+0x278": [
   "e4a6a0577479b2b4",
@@ -583,7 +585,8 @@
   "e4a6a0577479b2b4",
   "cc9c55893c6da1ea",
   "c2bb002ebdec0014",
-  "9c67e936a8b1a722"
+  "9c67e936a8b1a722",
+  "bf855bdd92d3872a"
  ],
  "tool_mark_markSubagent_@+0x42": [
   "cfa0dc882591655c",
@@ -595,43 +598,50 @@
   "0e1842c5bbc32656"
  ],
  "tool_mark_markSwarmRow_@+0x3cc": [
-  "1f17fa2acfc08447"
+  "1f17fa2acfc08447",
+  "553e6e402db10bd1"
  ],
  "tool_mark_markTask_@+0x15a": [
   "86867601d52f1f6a",
   "e4a6a0577479b2b4",
-  "a342f62cdefd2a04"
+  "a342f62cdefd2a04",
+  "ede254d376904de9"
  ],
  "tool_mark_markTask_@+0x1d7": [
   "4d258cd8b7725f5c",
   "b371534adbb33224",
   "e4a6a0577479b2b4",
   "6b7dd2b6a51f8ed0",
-  "6ce34f7b20786e57"
+  "6ce34f7b20786e57",
+  "26d7f06de306b847"
  ],
  "tool_mark_markTask_@+0x53": [
   "05f5a2c6978f8689",
   "99638526252096a2",
   "f6fc04354878d244",
   "8d681c97e7ae4f41",
-  "193b278f7f28bc0a"
+  "193b278f7f28bc0a",
+  "eba43015b7874ef7"
  ],
  "tool_mark_markTask_@+0xdd": [
   "e4a6a0577479b2b4",
   "63de7a9bcd984608",
   "586f198ba5581262",
-  "002dd1ba966b7e6a"
+  "002dd1ba966b7e6a",
+  "9c67e936a8b1a722"
  ],
  "tool_mark_markTool_@+0x187": [
   "e4a6a0577479b2b4",
   "6682f31bf5ca8dfe",
-  "140e77478432293f"
+  "140e77478432293f",
+  "61379f7ea678dbe5"
  ],
  "tool_mark_markTool_@+0x214": [
   "e4a6a0577479b2b4",
   "25777fd39b93d7b4",
   "641f12864422b85f",
-  "c766e3658c0a99ba"
+  "c766e3658c0a99ba",
+  "b4671531d3785dc7"
  ],
  "tool_mark_markTool_@+0x293": [
   "e4a6a0577479b2b4",
@@ -644,7 +654,8 @@
   "e4a6a0577479b2b4",
   "3b0e1a950fd90c70",
   "012c1f8c0735f23a",
-  "e183609d0cfcb9e0"
+  "e183609d0cfcb9e0",
+  "cc9831429b6f9c03"
  ],
  "tool_mark_markTool_@+0xeb": [
   "ea02c00b6d4d01a1",
@@ -657,7 +668,8 @@
   "484ce9f9a5ecb4b7",
   "b61f680265bc4282",
   "7c2badcaeca6a37d",
-  "e4a6a0577479b2b4"
+  "e4a6a0577479b2b4",
+  "3690d1c827247751"
  ],
  "tool_mark_markWorkflowAgent_@+0x1ba": [
   "99045c147c49dc7d",
@@ -670,47 +682,55 @@
   "454e034892c116bd",
   "e4a6a0577479b2b4",
   "6182a308ab7f29c8",
-  "4ce9f5ce8b1b1298"
+  "4ce9f5ce8b1b1298",
+  "46d611b24a47c5ab"
  ],
  "tool_mark_markWorkflowAgent_@+0x2d2": [
   "e4a6a0577479b2b4",
   "c5f526ac6aaea60b",
-  "34b78997c63ec1d3"
+  "34b78997c63ec1d3",
+  "d8c74e41f8429372"
  ],
  "tool_mark_markWorkflowAgent_@+0xa0": [
   "846be8ac5b94d8cd",
   "b4671531d3785dc7",
   "e4a6a0577479b2b4",
   "cc9831429b6f9c03",
-  "0d48dda7164f0ea5"
+  "0d48dda7164f0ea5",
+  "1c13ddb0f73cd11a"
  ],
  "tool_mark_markWorkflowCall_@+0x181": [
   "e4a6a0577479b2b4",
   "59e10edba4ef16ac",
   "df59b4fd1ca0738f",
   "74174cf9d8404b87",
-  "3c78328fd0a8aa1b"
+  "3c78328fd0a8aa1b",
+  "3ff8ed7a231b3aee"
  ],
  "tool_mark_markWorkflowCall_@+0x211": [
   "e4a6a0577479b2b4",
   "b4671531d3785dc7",
   "0dcc4d1915dc9168",
-  "73aef756a4bacfa5"
+  "73aef756a4bacfa5",
+  "dd0580d65d8ad215"
  ],
  "tool_mark_markWorkflowCall_@+0x67": [
   "57004f8697acbc4f",
   "ce79a6d2a3716ac1",
   "e4a6a0577479b2b4",
-  "bd55f71d9c0110a2"
+  "bd55f71d9c0110a2",
+  "8b3560040115c586"
  ],
  "tool_mark_markWorkflowCall_@+0xf2": [
   "e4a6a0577479b2b4",
   "762da910cc0d0cca",
-  "d879da2c8ca225a6"
+  "d879da2c8ca225a6",
+  "ac2a9f246936e6b4"
  ],
  "tool_mark_markWorkflow_@+0x146": [
   "e4a6a0577479b2b4",
-  "7408d660889ce6c0"
+  "7408d660889ce6c0",
+  "02741e8e83a19a93"
  ],
  "tool_mark_markWorkflow_@+0x1c3": [
   "e4a6a0577479b2b4",
@@ -722,7 +742,8 @@
   "e639e6c8d90494ef",
   "e4a6a0577479b2b4",
   "22e009b6e4e39b43",
-  "eabb3f54829a6a03"
+  "eabb3f54829a6a03",
+  "4cbb24a9221e0117"
  ],
  "tool_marks_cave": [
   "486b28a912399665"

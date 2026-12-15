@@ -848,139 +848,6 @@ def run_live_probe(binary: Path, ka_wait: bool = False) -> tuple[bool, str]:
     return True, detail
 
 
-_BG_CAP = 256 * 1024     # 上游 handlers.runTaskListeners.func7 的截断上限
-# 每 40ms 吐 10 行 x 520B => 远超 256KiB, 且能持续到 4s 节流的多次刷新
-_BG_CMD = ('$i=0; while ($i -lt 4000) { ("{0:D6} " -f $i) + ("y" * 500); $i++; '
-           'if (($i % 10) -eq 0) { Start-Sleep -Milliseconds 40 } }')
-
-
-def run_task_log_probe(binary: Path) -> tuple[bool, str]:
-    """后台任务日志端到端(上游 `6ecc8f3` task-log-io): 断言 4s 节流 + 256KiB 尾巴。
-
-    input=agy.exe 路径; output=(是否通过, 说明字符串);
-    预期=用 `--print` 模式让 mock 网关吐 `run_command` 的 functionCall, 真跑一条长命令:
-          logs/.../tasks/task-N.log 的刷新间隔应 ~4s, 大小应被截在 256KiB。
-    为什么不用现有 PTY 流: 这条语义只在后台任务路径触发, 需要真实的工具执行。
-    """
-    body_seen: list[dict] = []
-    state = {"main": 0, "reply": ""}
-
-    class _BgHandler(http.server.BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-
-        def log_message(self, *_: object) -> None:
-            pass
-
-        def _send(self, body: bytes, ct: str) -> None:
-            self.send_response(200)
-            self.send_header("content-type", ct)
-            self.send_header("content-length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_GET(self) -> None:
-            self._send(b'{"models":[]}', "application/json")
-
-        def do_POST(self) -> None:
-            raw = self.rfile.read(int(self.headers.get("content-length", 0)))
-            stream = "streamGenerateContent" in self.path
-            if not stream or len(raw) < 3000:
-                payload = json.dumps({"candidates": [{"content": {"role": "model",
-                                                                  "parts": [{"text": "Title"}]},
-                                                      "finishReason": "STOP"}]}).encode()
-                self._send(b"data: " + payload + b"\n\n", "text/event-stream") if stream else self._send(payload, "application/json")
-                return
-            body_seen.append(raw)
-            state["main"] += 1
-            if state["main"] == 1:
-                parts = [{"functionCall": {"name": "run_command", "args": {
-                    "CommandLine": _BG_CMD,
-                    "toolSummary": "Background log probe",
-                    "WaitMsBeforeAsync": 500,
-                    "NotificationTimeoutSeconds": 600,
-                }}}]
-            else:
-                parts = [{"text": "done"}]
-                state["reply"] = raw.decode("utf-8", "replace")
-            payload = {"candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": "STOP"}],
-                       "usageMetadata": {"promptTokenCount": 1200, "candidatesTokenCount": 5,
-                                         "totalTokenCount": 1205}}
-            self.send_response(200)
-            self.send_header("content-type", "text/event-stream")
-            self.send_header("connection", "close")
-            self.end_headers()
-            self.wfile.write(b"data: " + json.dumps(payload).encode() + b"\n\n")
-            self.wfile.flush()
-            self.close_connection = True
-
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _BgHandler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    root = Path(tempfile.mkdtemp(prefix="agy-tasklog-"))
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("AGY_", "GEMINI_", "GOOGLE_"))}
-    env.update(
-        AGY_LLM_GATEWAY_URL=f"http://127.0.0.1:{server.server_port}",
-        AGY_LLM_GATEWAY_API_KEY="probe",
-        AGY_LLM_GATEWAY_WIRE_PROTOCOL="genai",
-        AGY_LLM_GATEWAY_MODELS="gemini-4-hydrogen-high",
-    )
-    settings = {"modelProvider": "", "model": "gemini-4-hydrogen-high", "verbosity": "high",
-                "showThinking": False, "showTips": False}
-    started = time.time()
-    proc = subprocess.Popen(
-        [str(binary), "--app_data_dir=state", "--settings", json.dumps(settings),
-         "--dangerously-skip-permissions", "--print-timeout", "80s", "--print", "run the probe command"],
-        cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    hist: list[tuple[float, int, int]] = []
-    log_path: Path | None = None
-    conv_dir: Path | None = None
-    try:
-        while time.time() - started < 80:
-            if log_path is None and state["reply"]:
-                # 工具结果里直接给出日志路径 = 最权威的定位方式
-                m = re.search(r"state/brain/([0-9a-f\-]{36})/.*?tasks/(task-\d+\.log)", state["reply"])
-                if m:
-                    conv_dir = Path(os.environ["USERPROFILE"]) / ".gemini" / "state" / "brain" / m.group(1)
-                    cand = conv_dir / ".system_generated" / "tasks" / m.group(2)
-                    if cand.exists():
-                        log_path = cand
-            if log_path is not None:
-                try:
-                    st = log_path.stat()
-                except OSError:
-                    st = None
-                if st is not None and (not hist or (hist[-1][1], hist[-1][2]) != (st.st_size, st.st_mtime_ns)):
-                    hist.append((round(time.time() - started, 2), st.st_size, st.st_mtime_ns))
-                # 已有 >=3 次刷新且静默 6s => 任务结束, 提前收工
-                if len(hist) >= 3 and time.time() - started > hist[-1][0] + 6:
-                    break
-            time.sleep(0.12)
-    finally:
-        server.shutdown()
-        if proc.poll() is None:
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        if conv_dir is not None and conv_dir.exists():
-            shutil.rmtree(conv_dir, ignore_errors=True)   # 探针会话不留档
-        shutil.rmtree(root, ignore_errors=True)
-
-    if log_path is None or len(hist) < 3:
-        return False, f"task-log: no task log/cadence (events={len(hist)}, reply={'yes' if state['reply'] else 'no'})"
-    gaps = [round(hist[i + 1][0] - hist[i][0], 2) for i in range(len(hist) - 1)]
-    peak = max(s for _, s, _ in hist)
-    median = sorted(gaps)[len(gaps) // 2]
-    # 256KiB 上限 + 截断标记, 允许 1KiB 余量; 低于 200KiB 说明根本没截断
-    if not (200 * 1024 <= peak <= _BG_CAP + 1024):
-        return False, f"task-log: peak {peak}B outside [200KiB, 256KiB] ({gaps})"
-    # 4s 节流: 中位数落在 2.5~6s; 单次间隔最多 7s(调度抖动), 完成时最后一次可能更短
-    if not (2.5 <= median <= 6.0) or max(gaps) > 7.0:
-        return False, f"task-log: gaps {gaps} not ~4s (median {median})"
-    return True, f"task-log 4s cap: gaps={gaps} peak={peak}B"
-
-
 _PASTE_PS = r"""Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $bmp = New-Object System.Drawing.Bitmap 120, 80
@@ -1419,12 +1286,10 @@ def main() -> int:
     tui.add_argument("--out", type=Path, help="snapshot directory (default: .cache/probe/v<version>)")
     tui.add_argument("--against", type=Path, help="diff the snapshots against this earlier run")
     tui.add_argument("--settings", type=json.loads, default={}, help="extra settings.json keys, as JSON")
-    live = sub.add_parser("live", help="verify SessionId, keepalive telemetry, DEC 2031, /thinking orthogonality, and task-log 4s cap")
+    live = sub.add_parser("live", help="verify SessionId, keepalive telemetry, DEC 2031, and /thinking orthogonality")
     live.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
     live.add_argument("--ka-wait", action="store_true",
                       help="idle 290s after turn 1 so the keepalive ping actually fires; assert it reached the gateway (~7 min)")
-    live.add_argument("--skip-task-log", action="store_true",
-                      help="skip the background-task-log phase (needs a real tool execution, ~60s)")
     live.add_argument("--image-paste", action="store_true",
                       help="also paste a clipboard image into the TUI (regression for the #16 stack-slot drift; "
                            "REPLACES your clipboard with a test bitmap)")
@@ -1444,10 +1309,6 @@ def main() -> int:
         return 1 if any(v.startswith("FAILED") for v in run_wire(args.binary, args.models).values()) else 0
     if args.command == "live":
         ok, detail = run_live_probe(args.binary, ka_wait=args.ka_wait)
-        if not args.skip_task_log:
-            ok2, detail2 = run_task_log_probe(args.binary)
-            ok = ok and ok2
-            detail += " | " + detail2
         if args.image_paste:
             ok3, detail3 = run_image_paste_probe(args.binary)
             ok = ok and ok3

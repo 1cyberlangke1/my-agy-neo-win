@@ -1,7 +1,7 @@
 # 内容审查"防撤回"（Windows）
 
 对应脚本：`win/blocked_keep.py`、`win/verify_blocked_keep_win.py`
-适用版本：agy v1.5.20 / v1.5.21 / v1.5.30（v1.5.21、v1.5.30 均实测）
+适用版本：agy v1.5.20 / v1.5.21 / v1.5.30 / v1.5.31（v1.5.21、v1.5.30、v1.5.31 均实测）
 
 ## 1. 语义
 
@@ -126,7 +126,7 @@ python -u -X utf8 win\probe_agy_win.py live --blocked-tui --binary <agy.exe>
 - 并行跑（每个 case 独立端口/目录），最后 revert 并比对 SHA256
 
 v1.5.21 实测：**37/37 PASS**（stock 同一套 mock 是 5 次请求，能红能绿）。
-v1.5.30 复测：**43/43 PASS**，`revert` 后 SHA256 与 stock 完全一致（符号与跳转表由
+v1.5.31 复测：**43/43 PASS**，`revert` 后 SHA256 与 stock 完全一致（符号与跳转表由
 `core.plannerTerminalState` / `core.resolveModelOutput` /
 `posthooks.NewContentFilterCheckHook.func1` 动态定位，换版无需改常量）。
 
@@ -171,3 +171,4 @@ blocked-tui: finish: body=True warn=True req=1->2 closed=False | http400: body=F
   `normal_stop` 增加"无 ⚠"回归断言
 - v1.5.30 追加 2：`probe_agy_win.py live --blocked-tui`（TUI 级：正文上屏 + ⚠ 上屏 +
   1 次请求 + 第二轮存活），默认关闭以免拖慢常规 live
+- v1.5.31：函数整体搬迁后按符号动态定位零改动通过；`verify_blocked_keep_win.py` 复测 43/43 PASS

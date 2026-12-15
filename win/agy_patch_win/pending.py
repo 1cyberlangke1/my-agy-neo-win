@@ -351,14 +351,33 @@ def _resolve_site49(data: bytes, funcs: dict[str, tuple[int, int]]) -> list[tupl
         raise PatchError("[site49] 帧表超过 28 槽")
 
     # ---- #49c spinner 的 []string 头 ----
-    run_fo = data.find(SPINNER_STOCK)
-    if run_fo < 0:
-        raise PatchError("[site49] 找不到 stock 的盲文 spinner 串")
-    first_slot = struct.pack("<QQ", va(run_fo), 4)
-    slot_hits = find_all(first_slot, dlo, dhi)
-    if len(slot_hits) != 1:
-        raise PatchError(f"[site49] braille 帧表首槽命中 {len(slot_hits)} 处")
-    stock_table_fo = slot_hits[0]
+    # v1.5.31: Go 链接器把 8 个帧字面量在 __rodata 里逆序打包, 但 .data 数组仍按动画顺序排;
+    # 按内容匹配 .data 里 8 个 (ptr, len=4) 帧表元素, 不依赖字面量连续或顺序。
+    stock_frames = [SPINNER_STOCK[i * 4 : (i + 1) * 4] for i in range(8)]
+    first_lit_fo = []
+    for sec in secs:
+        first_lit_fo.extend(find_all(stock_frames[0], sec.raw_ptr, sec.raw_ptr + sec.raw_size))
+    stock_tables: list[int] = []
+    for o0 in first_lit_fo:
+        va0 = va(o0)
+        for arr_off in find_all(struct.pack("<QQ", va0, 4), dlo, dhi):
+            if arr_off + 16 * len(stock_frames) > dhi:
+                continue
+            ok = True
+            for i, fb in enumerate(stock_frames):
+                ptr, ln = struct.unpack_from("<QQ", data, arr_off + 16 * i)
+                if ln != 4:
+                    ok = False
+                    break
+                pfo = pe_backend.rva_to_file_off(secs, ptr - IB)
+                if pfo is None or bytes(data[pfo : pfo + len(fb)]) != fb:
+                    ok = False
+                    break
+            if ok:
+                stock_tables.append(arr_off)
+    if len(stock_tables) != 1:
+        raise PatchError(f"[site49] braille 帧表命中 {len(stock_tables)} 处")
+    stock_table_fo = stock_tables[0]
     hdr_stock = struct.pack("<QQQ", va(stock_table_fo), 8, 8)
     hdr_patch = struct.pack("<QQQ", va(table_fo), len(frames), len(frames))
     hdr_fo = None

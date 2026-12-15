@@ -100,18 +100,26 @@ can replay, then continues at the next instruction:
 | `stopLocked` | `0x38a0bfa` `mov rcx,[rsp+0x40]` | same | `0x38a0bff` |
 | `BuildStatusLineData` | `0x3daf3ff` `48 89 c8 c9 c3` (`mov rax,rcx; leave; ret`) | `mov rax,rcx`, then `leave; ret` | — |
 
-All injected code lives in `trimLastBlock` (`0x38a0ec0`, 864 B, R-X, still a real pclntab
-function so `call`/`ret` unwinding stays valid). Constants and read-only data sit in the same
-cave. Two writable `uint64` globals live in the last virtual page of `.data`, past the
-section's virtual size (`0xf6d3670`), which the loader commits and zero-fills:
+All injected code lives in `trimLastBlock` (864 B, R-X, still a real pclntab function so
+`call`/`ret` unwinding stays valid). Constants and read-only data sit in the same cave.
+v1.5.31 shifted the four x64 hook offsets by +1: failed #1 `0x195` (resume `0x19A`),
+exhausted `0x616` (`0x61E`), failed #2 `0x692` (`0x697`), failed #3 `0x6D8` (`0x6DD`);
+`scheduleNextPingLocked` and `stopLocked` stayed put. `keepalive_preserve_full_prompt_prefix`
+uses the new anchor `e84264e8fb4989334989530848897020` (delta `0x10`).
 
-| global | RVA |
+Two writable `uint64` globals are placed by `find_keepalive_data_slots(data)` in the current
+binary's `.data` VirtualSize tail zero-fill page, right after the 1-byte background slot used
+by sites #21/#34 (`slot_va = end + 8`, `g_hash = slot_va + 8`, `g_val = slot_va + 16`):
+
+| global | placement |
 | --- | --- |
-| `g_hash` (`lo32` trajectory hash, `hi32` session hash) | `0xf6d3680` |
-| `g_val` (packed telemetry) | `0xf6d3688` |
+| `g_hash` (`lo32` trajectory hash, `hi32` session hash) | `.data` VirtualSize page-tail dead slot +8 RVA |
+| `g_val` (packed telemetry) | `.data` VirtualSize page-tail dead slot +16 RVA |
 
-`0xf6d3678` is already the live background byte used by sites #21/#34, so the three do not
-collide.
+(Old hardcoded `0xf6d3680` / `0xf6d3688` belonged to the v1.5.30 layout; in v1.5.31 those
+RVAs landed in read-only `.rdata`, so writing them crashed the TUI after the first message.)
+`0xf6d3678` was already the live background byte used by sites #21/#34 in v1.5.18–v1.5.30, so
+the three never collide; the dynamic helper preserves the same +8/+16 spacing.
 
 ## 4. Packing and session affinity
 
@@ -273,6 +281,12 @@ v1.5.20 Windows 实测锚点:
 
 v1.5.30 的 `trimLastBlock` 仍在 pclntab 里(唯一 caller 被 NOP 后才"死"), 所以 864B
 code cave 依旧可以直接 `call` Go 运行时函数, 不需要额外栈映射。
+
+v1.5.31: `.data` 起点后移使旧硬编码写槽 `0xF6D3680/0xF6D3688` 落进只读 `.rdata`
+(首条消息触发保活写入即访问违例崩溃)。现已改为 `find_keepalive_data_slots(data)` 按当前
+`.data` VirtualSize 页尾死区动态计算; `.agi49h` 的 `KGM1/KSX1` magic 只在追加段内查找
+(stock 数据里恰有 `KSX1` 字面量, 全局找不到会误判为已补丁)。`_HOOKS` 四个 ping 偏移各
++1, `keepalive_preserve_full_prompt_prefix` 锚点换新(delta `0x10`), 其余站点形状按新版登记。
 
 幂等坑: K2 桩搬到 `.agi49h` 后, 3 字节 magic(`K2\x01`)全文件搜索会出现大量假阳性,
 `keepalive_routing` 的 resolver 改为「读现存 `jmp` 的目标地址 -> 在该地址反查 magic」。
