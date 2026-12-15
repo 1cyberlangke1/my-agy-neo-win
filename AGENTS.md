@@ -17,7 +17,7 @@ The group names and links to `agy_patch/registry.py` are the entry points. The l
 | Symptom | Start here | Check |
 | --- | --- | --- |
 | Context or truncation | `agy_patch/cortex.py`, `hub-wrapper.sh` | Separate raw capacity, effective auto-compaction and single-input truncation. |
-| Shared executable leaf cave | `agy_patch/caves.py`, `agy_patch/pending.py` | Five zero-call leaves live in dead `halloween.renderLogoWith` with `abi.FuncFlagAsm` set in `pclntab` (`runtime.isAsyncSafePoint`). |
+| Shared executable leaf cave | `agy_patch/caves.py`, `agy_patch/pending.py` | Five zero-call leaves live in dead `halloween.renderLogoWith` with `halloween.init.1` neutralized and `abi.FuncFlagAsm \| abi.FuncFlagTopFrame` (`0x05`) set in `pclntab`. |
 | Prompt or missing skills | `prompt_templates.py`, `templates/v<version>/`, `capture_prompt.py` | Compare rendered stock and patched prompts, including workspace customizations. |
 | Gateway or ACP model | `hub-wrapper.sh`, `consult_gemini/` | Check the outgoing model ID and effort. A successful request can use the wrong model. |
 | Cache or countdown | `agy_patch/keepalive.py`, `statusline.sh` | Check session ID, refresh timestamp, remaining touches and state. The short live probe only checks registration. |

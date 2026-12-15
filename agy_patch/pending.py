@@ -31,7 +31,7 @@ from .asm import (
 )
 from .caves import (
     ELAPSED_CODE,
-    FUNC_FLAG_ASM,
+    FUNC_FLAG_CAVE,
     GAP_LEAF_ROOM,
     LIGHT_LEAF_ROOM,
     _elapsed_base,
@@ -443,20 +443,43 @@ def _resolve_spinner_sites(data: bytes | bytearray, funcs: dict[str, tuple[int, 
         raise RuntimeError(f"Expected one spinner frame slice, found {len(hdrs)}")
     site("spinner frame slice -> 24 frames of the breathing star", hdrs[0], stock_hdr, our_hdr)
 
-    # 49d. Unregister Halloween theme and mark dead halloween.renderLogoWith as abi.FuncFlagAsm
-    # so Go async preemption never stops inside the shared executable leaf cave.
+    # 49d. Unregister Halloween theme and logo, and mark dead halloween.renderLogoWith with
+    # abi.FuncFlagAsm | abi.FuncFlagTopFrame so Go async preemption and SIGPROF stack unwinding
+    # never touch the shared executable leaf cave.
     site(
         "halloween.init.0 -> Halloween is not registered (its logo rows hold the spinner frames)",
         reg_call,
         encode_bl(VM_BASE + reg_call, VM_BASE + funcs["themeRegister"][0]),
         NOP,
     )
-    flag_off = _pclntab_func_flag_offset(data, funcs["halloweenRenderLogoWith"][0], funcs["isAsyncSafePoint"])
+    h1_start, h1_end = funcs["halloweenInit1"]
+    h1_ret = bytes.fromhex("c0035fd6")  # ret
+    h1_head = bytes(data[h1_start : h1_start + 4])
+    if h1_head not in (bytes.fromhex("900b40f9"), h1_ret):  # ldr x16, [x28, #0x10] | ret
+        raise RuntimeError(f"halloween.init.1 no longer opens with its Go stack check ({h1_head.hex()})")
+    if not any(
+        (va := _adrp_add_at(data, o, 2)) is not None
+        and data[va - VM_BASE : va - VM_BASE + 9] == b"halloween"
+        for o in range(h1_start, h1_end - 4, 4)
+    ):
+        raise RuntimeError("halloween.init.1 no longer registers the 'halloween' logo key")
     site(
-        "pclntab halloween.renderLogoWith -> set abi.FuncFlagAsm (disable async preemption in shared leaf cave)",
+        "halloween.init.1 -> return early so 'halloween' is never registered in logo.registry",
+        h1_start,
+        stock_or_none(h1_start, h1_ret),
+        h1_ret,
+    )
+    flag_off = _pclntab_func_flag_offset(
+        data,
+        funcs["halloweenRenderLogoWith"][0],
+        funcs["isAsyncSafePoint"],
+        funcs["unwinderResolveInternal"],
+    )
+    site(
+        "pclntab halloween.renderLogoWith -> set abi.FuncFlagAsm|FuncFlagTopFrame (disable async preemption and SIGPROF unwind in leaf cave)",
         flag_off,
         b"\x00",
-        bytes([FUNC_FLAG_ASM]),
+        bytes([FUNC_FLAG_CAVE]),
     )
 
     # 49e. Gemini band colors in Halloween's tables

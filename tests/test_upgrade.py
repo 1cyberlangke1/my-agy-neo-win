@@ -14,7 +14,7 @@ from agy_patch.caves import (
     AUTO_COMPACT_LEAF_ROOM,
     CODE_THEME_LEAF_ROOM,
     ELAPSED_CODE,
-    FUNC_FLAG_ASM,
+    FUNC_FLAG_CAVE,
     FUNC_FLAG_OFFSET,
     GAP_LEAF_ROOM,
     LIGHT_LEAF_ROOM,
@@ -45,39 +45,77 @@ class BranchTests(unittest.TestCase):
 
 class CaveAndPclntabTests(unittest.TestCase):
     @staticmethod
-    def _build_minimal_macho(flag_byte: int = 0x00, include_asp_check: bool = True) -> tuple[bytearray, int, tuple[int, int]]:
+    def _build_minimal_macho(
+        flag_byte: int = 0x00,
+        include_asp_check: bool = True,
+        include_unw_check: bool = True,
+        pcln_seg: str = "__TEXT",
+        pcln_sect: str = "__lrodata_gopcln",
+        nfunctab: int = 2,
+    ) -> tuple[bytearray, int, tuple[int, int], tuple[int, int]]:
         text_off, text_sz = 0x1000, 0x1000
         pcln_off, pcln_sz = 0x2000, 0x400
         buf = bytearray(pcln_off + pcln_sz)
 
-        seg_cmdsize = 72 + 2 * 80
-        struct.pack_into("<IIIIIIII", buf, 0, MH_MAGIC_64, 0x0100000C, 0, 2, 1, seg_cmdsize, 0, 0)
-        struct.pack_into("<II", buf, 32, LC_SEGMENT_64, seg_cmdsize)
-        buf[40:46] = b"__TEXT"
-        struct.pack_into("<QQQQIIII", buf, 56, VM_BASE, len(buf), 0, len(buf), 5, 5, 2, 0)
-        for i, (name, off, sz) in enumerate((("__text", text_off, text_sz), ("__lrodata_gopcln", pcln_off, pcln_sz))):
-            sp = 32 + 72 + i * 80
-            buf[sp : sp + len(name)] = name.encode()
-            buf[sp + 16 : sp + 22] = b"__TEXT"
-            struct.pack_into("<QQII", buf, sp + 32, VM_BASE + off, sz, off, 4)
+        if pcln_seg == "__TEXT":
+            seg_cmdsize = 72 + 2 * 80
+            struct.pack_into("<IIIIIIII", buf, 0, MH_MAGIC_64, 0x0100000C, 0, 2, 1, seg_cmdsize, 0, 0)
+            struct.pack_into("<II", buf, 32, LC_SEGMENT_64, seg_cmdsize)
+            buf[40:46] = b"__TEXT"
+            struct.pack_into("<QQQQIIII", buf, 56, VM_BASE, len(buf), 0, len(buf), 5, 5, 2, 0)
+            for i, (name, off, sz) in enumerate((("__text", text_off, text_sz), (pcln_sect, pcln_off, pcln_sz))):
+                sp = 32 + 72 + i * 80
+                buf[sp : sp + len(name)] = name.encode()
+                buf[sp + 16 : sp + 22] = b"__TEXT"
+                struct.pack_into("<QQII", buf, sp + 32, VM_BASE + off, sz, off, 4)
+        else:
+            cmd1 = 72 + 80
+            cmd2 = 72 + 80
+            struct.pack_into("<IIIIIIII", buf, 0, MH_MAGIC_64, 0x0100000C, 0, 2, 2, cmd1 + cmd2, 0, 0)
+            for idx, (seg, sect, off, sz, prot) in enumerate((
+                ("__TEXT", "__text", text_off, text_sz, 5),
+                (pcln_seg, pcln_sect, pcln_off, pcln_sz, 3),
+            )):
+                pos = 32 + idx * cmd1
+                struct.pack_into("<II", buf, pos, LC_SEGMENT_64, cmd1)
+                buf[pos + 8 : pos + 8 + len(seg)] = seg.encode()
+                struct.pack_into("<QQQQIIII", buf, pos + 24, VM_BASE + off, sz, off, sz, prot, prot, 1, 0)
+                sp = pos + 72
+                buf[sp : sp + len(sect)] = sect.encode()
+                buf[sp + 16 : sp + 16 + len(seg)] = seg.encode()
+                struct.pack_into("<QQII", buf, sp + 32, VM_BASE + off, sz, off, 4)
 
         asp_bounds = (text_off + 0x100, text_off + 0x140)
         if include_asp_check:
             # ldrb w4, [x3, #0x29]; tbnz w4, #2, +0x10
             struct.pack_into("<II", buf, asp_bounds[0] + 0x10, 0x39400000 | (FUNC_FLAG_OFFSET << 10) | (3 << 5) | 4, 0x37100084)
 
+        unw_bounds = (text_off + 0x200, text_off + 0x260)
+        if include_unw_check:
+            # ldrb w5, [x0, #0x29]; tbz w8, #0, +0x0c; str xzr, [x0, #0x20]; b +0x54; tbz w8, #1, +0x2c
+            struct.pack_into(
+                "<IIIII",
+                buf,
+                unw_bounds[0] + 0x10,
+                0x39400000 | (FUNC_FLAG_OFFSET << 10) | 5,
+                0x36000068,
+                0xF900101F,
+                0x14000015,
+                0x36080168,
+            )
+
         target_start = text_off + 0x400
         functab_rel = 0x80
         finfo_rel = 0x40
         struct.pack_into("<I", buf, pcln_off, GOPCLN_MAGIC_120)
-        struct.pack_into("<Q", buf, pcln_off + 8, 2)
+        struct.pack_into("<Q", buf, pcln_off + 8, nfunctab)
         struct.pack_into("<Q", buf, pcln_off + 64, functab_rel)
         # functab entries: (0x100 -> 0x20), (0x400 -> 0x40), sentinel 0x800
         struct.pack_into("<IIIII", buf, pcln_off + functab_rel, 0x100, 0x20, 0x400, finfo_rel, 0x800)
         fi = pcln_off + functab_rel + finfo_rel
         struct.pack_into("<I", buf, fi, 0x400)
         buf[fi + FUNC_FLAG_OFFSET] = flag_byte
-        return buf, target_start, asp_bounds
+        return buf, target_start, asp_bounds, unw_bounds
 
     def test_leaf_cave_slots_are_disjoint_and_aligned(self):
         funcs = {"halloweenRenderLogoWith": (0x44CC0F0, 0x44CC940)}
@@ -99,22 +137,34 @@ class CaveAndPclntabTests(unittest.TestCase):
             _auto_compact_leaf_base({"halloweenRenderLogoWith": (0x1000, 0x1200)})
 
     def test_pclntab_func_flag_offset_validates_abi_and_flag(self):
-        buf, start, asp = self._build_minimal_macho(flag_byte=0x00)
-        flag_off = _pclntab_func_flag_offset(buf, start, asp)
+        buf, start, asp, unw = self._build_minimal_macho(flag_byte=0x00)
+        flag_off = _pclntab_func_flag_offset(buf, start, asp, unw)
         self.assertEqual(buf[flag_off], 0x00)
-        buf[flag_off] = FUNC_FLAG_ASM
-        self.assertEqual(_pclntab_func_flag_offset(buf, start, asp), flag_off)
+        buf[flag_off] = FUNC_FLAG_CAVE
+        self.assertEqual(_pclntab_func_flag_offset(buf, start, asp, unw), flag_off)
 
-        bad_flag, start2, asp2 = self._build_minimal_macho(flag_byte=0x01)
+        # External-linker layout (__DATA_CONST, __gopclntab)
+        dc_buf, dc_start, dc_asp, dc_unw = self._build_minimal_macho(pcln_seg="__DATA_CONST", pcln_sect="__gopclntab")
+        self.assertEqual(_pclntab_func_flag_offset(dc_buf, dc_start, dc_asp, dc_unw), flag_off)
+
+        bad_flag, start2, asp2, unw2 = self._build_minimal_macho(flag_byte=0x04)
         with self.assertRaisesRegex(RuntimeError, "Unexpected _func.flag"):
-            _pclntab_func_flag_offset(bad_flag, start2, asp2)
+            _pclntab_func_flag_offset(bad_flag, start2, asp2, unw2)
 
-        no_asp, start3, asp3 = self._build_minimal_macho(include_asp_check=False)
+        no_asp, start3, asp3, unw3 = self._build_minimal_macho(include_asp_check=False)
         with self.assertRaisesRegex(RuntimeError, "FuncFlagAsm"):
-            _pclntab_func_flag_offset(no_asp, start3, asp3)
+            _pclntab_func_flag_offset(no_asp, start3, asp3, unw3)
+
+        no_unw, start4, asp4, unw4 = self._build_minimal_macho(include_unw_check=False)
+        with self.assertRaisesRegex(RuntimeError, "FuncFlagTopFrame"):
+            _pclntab_func_flag_offset(no_unw, start4, asp4, unw4)
+
+        trunc, start5, asp5, unw5 = self._build_minimal_macho(nfunctab=1000)
+        with self.assertRaisesRegex(RuntimeError, "past section end"):
+            _pclntab_func_flag_offset(trunc, start5, asp5, unw5)
 
         with self.assertRaisesRegex(RuntimeError, "not found in pclntab"):
-            _pclntab_func_flag_offset(buf, start + 0x20, asp)
+            _pclntab_func_flag_offset(buf, start + 0x20, asp, unw)
 
 
 class ShellTests(unittest.TestCase):

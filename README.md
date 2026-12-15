@@ -27,7 +27,7 @@ python3 patch_agy.py --apply
 python3 probe_agy.py doctor
 ```
 
-For this release, look for **168 sites** and **21/21 groups**. Start `agy` and enter `/context` to check the active limit. You can then [enable the status line](#status-line).
+For this release, look for **169 sites** and **21/21 groups**. Start `agy` and enter `/context` to check the active limit. You can then [enable the status line](#status-line).
 
 <details>
 <summary>Which files does the installer change?</summary>

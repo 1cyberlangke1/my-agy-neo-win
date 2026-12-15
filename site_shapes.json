@@ -44,6 +44,9 @@
  "halloween.init.0 -> Halloween is not registered (its logo rows hold the spinner frames)": [
   "c9ecc984c52e940d"
  ],
+ "halloween.init.1 -> return early so 'halloween' is never registered in logo.registry": [
+  "1ba3faa43171395a"
+ ],
  "halloween.paint -> elapsedSuffix's effort tables and state formats": [
   "6a494d4b967bcd33",
   "7f0e122f831f0af2",
