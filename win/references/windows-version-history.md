@@ -30,7 +30,7 @@ $env:AGY_PROBE_DUMP=<dir>; python -u -X utf8 win\probe_agy_win.py live [--ka-wai
 | v1.5.27 | 已适配 | 上游新增 `auto_resume_disable`(关跨进程自动恢复) → 178 站点; pending/site53/site54 定位全部动态化; 折叠块 header 修复 |
 | v1.5.30 (含上游 v1.5.28) | 已适配 | 180 站点(含 Site#15 statusline 15s 空闲刷新); 符号搬迁 + switch/anchor 漂移; statusline 脚本整份同步 v1.5.30 字段; 模板 v1.5.30 5/5 |
 | v1.5.30 + 上游 `6ecc8f3` | 已适配 | 新增 `task-log-io` 语义域 → **183 站点**: 后台任务进度日志 1s→4s + 256KiB 尾巴 |
-| v1.5.31 | 已适配 | 上游 `bc128ff` 退役 `task-log-io`(改 `(*taskLogWriter).flush` 增量写) → **181 站点**; 重定位静态锚点 + keepalive hook/写槽 + spinner 帧表; 模板 v1.5.31 5/5; blocked_keep 43/43; live 全绿 |
+| v1.5.31 | 已适配 | 上游 `bc128ff` 退役 `task-log-io`(改 `(*taskLogWriter).flush` 增量写) → 181 站点; 重定位静态锚点 + keepalive hook/写槽 + spinner 帧表; 上游 `0c8aecb` 新增 `halloween.init.1` 提前返回 → **182 站点**; 模板 v1.5.31 5/5; blocked_keep 43/43; live 全绿 |
 
 ## v1.5.19 的 3 个新语义域(仍在生效)
 
@@ -259,3 +259,24 @@ maybeConvertTabs -> strings.Replace -> strings.Count。日志
   512K auto-compact, DEC 2031 (237->254 + light code), /thinking off|on orthogonal`;
   TUI 启动冒烟通过。
 - `win/tests` 单元测试更新默认 stock 路径为 1.5.31 并全绿。
+
+### 上游 `0c8aecb` 补充(2026-12, v1.5.31 同版加固)
+
+上游 `Harden shared leaf cave unwinding and logo registration guard`:
+- macOS 侧把共享 leaf cave 的 pclntab `_func.flag` 由 `abi.FuncFlagAsm` 升级为
+  `abi.FuncFlagAsm | abi.FuncFlagTopFrame` (0x05), 防 SIGPROF 栈展开走过 cave 的旧 pcsp 帧;
+  Windows 侧 leaf 桩统一在 `.agi49h` 追加段、不登记 pclntab, 这半不适用。
+- 新增语义域: `halloween.init.1` 入口提前返回, 让 `"halloween"` 永不写入 `logo.registry`;
+  Windows 实测 v1.5.31 的 `halloween.init.1` (`@0x52b8e80`, 96B) 同样执行
+  `mapassign_faststr(..., "halloween", 9)` 写 logo 表, 因此新增静态站点
+  `halloween_no_logo_register_49d2` (`halloweenInit1`, `replace_bytes` `493b6610 -> c3909090`,
+  anchor `7647554889e5` @+4), 其余上游 pclntab 边界校验加固属 macOS 定位器, Windows 无需对应改动。
+
+验证:
+- `--accept-shapes` 追加 1 个新形状 → 共 182 站点 (site_shapes_win.json)。
+- `--probe` 182/182; 全新 stock apply → 181 写入 + 1 跳过(共享偏移同前) → probe 182/182;
+  二次 apply 幂等(182 skip/0 write, SHA 不变) → revert 与 stock SHA256 逐字节一致
+  (`398EBCCB...`) → `--version` 1.5.31。
+- 模板 `probe` 5/5 (stock 0); `blocked_keep` probe 3/3。
+- 安装版只追加新站点(181 skip + 1 write), SHA256 `7F9507CA...`; 安装版 probe 182/182、
+  模板 5/5、blocked_keep 3/3。

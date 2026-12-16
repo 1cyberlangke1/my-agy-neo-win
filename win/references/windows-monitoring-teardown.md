@@ -151,4 +151,4 @@ linux.do 24 小时 22.3 GB。
 | :--- | :--- |
 | v1.5.18 | 本篇逆向定性。无新增补丁站点——`isMonitorEnabled_false`（本项目首个站点）已覆盖全部客户端审查面 |
 | v1.5.30 | 新增 `telemetry_clearcut_off` 站点：`clearcut.(*Client).Log` 入口改 `xor eax,eax; ret`，切断 `play.googleapis.com/log` 唯一上行入口（详见 §9） |
-| v1.5.31 | `telemetry_clearcut_off` 重定位继续命中；退役 task-log-io -> 181 站点，probe 181/181 |
+| v1.5.31 | `telemetry_clearcut_off` 重定位继续命中；退役 task-log-io -> 181 站点；上游 `0c8aecb` 新增 `halloween.init.1` 提前返回 -> 182 站点，probe 182/182 |
