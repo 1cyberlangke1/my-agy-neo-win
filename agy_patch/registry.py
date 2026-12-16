@@ -141,8 +141,8 @@ GROUP_SPECS: tuple[GroupSpec, ...] = (
     GroupSpec(
         name="spinner",
         required=(
-            "halloweenInit0", "themeRegister", "halloweenInit", "halloweenRunningLight", "halloweenPaint",
-            "halloweenRenderLogoWith", "isAsyncSafePoint",
+            "halloweenInit0", "halloweenInit1", "themeRegister", "halloweenInit", "halloweenRunningLight", "halloweenPaint",
+            "halloweenRenderLogoWith", "isAsyncSafePoint", "unwinderResolveInternal",
             "renderPendingLight", "themerenderRunningLight", "themeRunningLightAt", "lipglossColor",
             "refreshActivityLabel", "concatstring2", "populateLayout", "pendingDecoration",
             "concatstring3", "runningLightWindow",

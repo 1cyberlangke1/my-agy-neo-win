@@ -1,10 +1,10 @@
 # agy v1.5.31 upgrade notes
 
-The macOS arm64 build resolves **168 sites in 21 groups**. Five new entries in
-[site_shapes.json](../../site_shapes.json) cover the shared executable leaf slots relocated
-into dead `halloween.renderLogoWith`, and the three retired `task-log-io` entries were
-removed. The stock binary is 285,299,280 bytes and has SHA-256
-`e130e3cffb6889ae5ecde7e156f88d1cad228d453c9ee1992970f64865998dd8`.
+The macOS arm64 build resolves **169 sites in 21 groups**. Six new entries in
+[site_shapes.json](../../site_shapes.json) cover the five shared executable leaf slots
+relocated into dead `halloween.renderLogoWith` and the early return in `halloween.init.1`,
+and the three retired `task-log-io` entries were removed. The stock binary is 285,299,280
+bytes and has SHA-256 `e130e3cffb6889ae5ecde7e156f88d1cad228d453c9ee1992970f64865998dd8`.
 
 ## Changes since v1.5.30
 
@@ -31,10 +31,13 @@ removed. The stock binary is 285,299,280 bytes and has SHA-256
   with 0.11 to 4.11 MiB of margin. All five pure zero-call leaf regions (`context-window`
   #7e, `code-theme` #58b, `spinner` #49h and #49k, and `pending-line` #50i, 960 bytes total)
   now live in dead `halloween.renderLogoWith` (2,128 bytes inside `__text`, 2 to 6 MiB from
-  every caller). The `spinner` group also sets `abi.FuncFlagAsm` (`0x04`) on
-  `halloween.renderLogoWith`'s `_func.flag` in `__lrodata_gopcln` after verifying
-  `runtime.isAsyncSafePoint`'s check at `+0x29` bit 2, keeping Go async preemption disabled
-  inside the cave.
+  every caller). The `spinner` group also neutralizes `halloween.init.1` (`ret` at entry so
+  `"halloween"` is never registered in `logo.registry`) and sets
+  `abi.FuncFlagAsm | abi.FuncFlagTopFrame` (`0x05`) on `halloween.renderLogoWith`'s
+  `_func.flag` in `__lrodata_gopcln` after verifying both `runtime.isAsyncSafePoint`
+  (`+0x29` bit 2) and `runtime.(*unwinder).resolveInternal` (`+0x29` bit 0), preventing both
+  `SIGURG` async preemption and `SIGPROF` stack unwinding from walking stale frames inside
+  the cave.
 - **Checkpoint 256K ceiling (#7a).** `utils.GetCheckpointConfig` shifted the threshold stack
   slot from `[sp, #0x54]` to `[sp, #0x60]`. Site 7a now anchors directly on the 24-byte
   `0x3e800` clamp bracketed by masked `ldr w3, [sp, #imm]` and `str w3, [sp, #imm]`
@@ -51,8 +54,8 @@ removed. The stock binary is 285,299,280 bytes and has SHA-256
 
 ## Verification
 
-- `python3 probe_agy.py doctor --stock releases/1.5.31/unpacked/antigravity -v`: passed with
-  168 sites (5 prompt), 154 code shapes and 21/21 groups.
+- `python3 probe_agy.py doctor -v`: passed with 169 sites (5 prompt), 155 code shapes and
+  21/21 groups on the installed binary.
 - `python3 -m unittest discover -s tests -v`: 19/19 passed, including new offline tests for
   the `halloween.renderLogoWith` cave layout and `_pclntab_func_flag_offset` ABI guard.
 - `python3 probe_agy.py rehearse --stock releases/1.5.31/unpacked/antigravity`: all 11 built-in
